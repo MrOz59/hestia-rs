@@ -903,33 +903,7 @@ impl HestiaClient {
     /// and contacts it.
     pub fn add_manual(&self, address: &str) -> Result<HostSnapshot> {
         let (host, port) = address::parse(address)?;
-        let typed = HostAddress::new(host.clone(), port);
-        // An address we already know: check that host. A new one gets its own
-        // record until the host answers; if it turns out to be a host we know
-        // (its Tailscale address, a new DHCP lease…), `refresh` merges the two
-        // and the pairing carries over.
-        let existing = self.update_hosts(|hosts| {
-            let h = hosts.iter_mut().find(|h| h.knows(&host))?;
-            h.remember_address(typed.clone());
-            Some(h.id.clone())
-        })?;
-        let id = match existing {
-            Some(id) => id,
-            None => {
-                let record = HostRecord {
-                    id: format!("{PENDING_PREFIX}{host}:{port}"),
-                    name: host.clone(),
-                    address: host,
-                    http_port: port,
-                    addresses: vec![typed],
-                    manual: true,
-                    ..Default::default()
-                };
-                let id = record.id.clone();
-                self.update_hosts(|hosts| hosts.push(record))?;
-                id
-            }
-        };
+        let id = self.save_manual_address(HostAddress::new(host, port))?;
         let snapshot = self.refresh(&id)?;
         if !snapshot.online {
             // Keep it so the user can retry, but report the failure.
@@ -938,6 +912,30 @@ impl HestiaClient {
             ));
         }
         Ok(snapshot)
+    }
+
+    fn save_manual_address(&self, typed: HostAddress) -> Result<String> {
+        // An address we already know: check that host. A new one gets its own
+        // record until the host answers; if it turns out to be a host we know
+        // (its Tailscale address, a new DHCP lease…), `refresh` merges the two
+        // and the pairing carries over.
+        self.update_hosts(|hosts| {
+            if let Some(host) = hosts.iter_mut().find(|host| host.knows(&typed.address)) {
+                host.remember_address(typed);
+                return host.id.clone();
+            }
+            let id = format!("{PENDING_PREFIX}{}:{}", typed.address, typed.http_port);
+            hosts.push(HostRecord {
+                id: id.clone(),
+                name: typed.address.clone(),
+                address: typed.address.clone(),
+                http_port: typed.http_port,
+                addresses: vec![typed],
+                manual: true,
+                ..Default::default()
+            });
+            id
+        })
     }
 
     /// Records a host seen via mDNS: a new record, or its addresses added to
@@ -1931,6 +1929,30 @@ mod host_records {
             addresses: vec![HostAddress::new(address, DEFAULT_HTTP_PORT)],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn concurrent_manual_adds_save_one_host() {
+        let dir = test_dir("concurrent-manual-adds");
+        let client = HestiaClient::open(&dir).unwrap();
+        let address = HostAddress::new("192.168.0.10", DEFAULT_HTTP_PORT);
+        let ready = std::sync::Barrier::new(2);
+        let (first, second) = std::thread::scope(|scope| {
+            let add = || {
+                ready.wait();
+                client.save_manual_address(address.clone()).unwrap()
+            };
+            let first = scope.spawn(add);
+            let second = scope.spawn(add);
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_eq!(first, second);
+        let hosts = client.hosts();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].id, first);
+        assert_eq!(hosts[0].active_address(), address);
+        assert_eq!(Store::open(&dir).unwrap().load_hosts().unwrap(), hosts);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
