@@ -264,6 +264,7 @@ struct Totals {
     direct_superseded: u64,
     direct_outputs: Option<u64>,
     direct_releases: Option<u64>,
+    direct_surface_generation: Option<u64>,
 }
 
 struct Listener {
@@ -376,6 +377,10 @@ impl Listener {
             direct_releases: direct.visible_releases,
             #[cfg(not(target_os = "android"))]
             direct_releases: None,
+            #[cfg(target_os = "android")]
+            direct_surface_generation: hestia_media::direct_video::surface_generation(),
+            #[cfg(not(target_os = "android"))]
+            direct_surface_generation: None,
         };
         let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
         let prev = last.replace(now.clone())?;
@@ -389,6 +394,9 @@ impl Listener {
             .direct_outputs
             .zip(prev.direct_outputs)
             .map(|(now, prev)| delta(now, prev));
+        let decoder_paused = (now.direct_outputs.is_some() || prev.direct_outputs.is_some())
+            && (now.direct_surface_generation.is_none()
+                || now.direct_surface_generation != prev.direct_surface_generation);
         let direct_superseded = delta(now.direct_superseded, prev.direct_superseded);
         let superseded = delta(now.superseded, prev.superseded) + direct_superseded;
         let host_frames = delta(now.stats.host_latency_frames, prev.stats.host_latency_frames);
@@ -405,6 +413,7 @@ impl Listener {
             target_fps: self.target_fps,
             received_fps: received as f64 / secs,
             decoded_fps: direct_decoded.unwrap_or(handoffs) as f64 / secs,
+            decoder_paused,
             decode_ms: if handoffs == 0 {
                 0.0
             } else {
@@ -428,12 +437,12 @@ impl Listener {
             lost_frames: now.stats.lost_frames,
             dropped_waiting_idr: now.stats.dropped_waiting_idr,
             idr_requests: now.stats.idr_requests,
-            decoded_fps: Some(window.decoded_fps),
+            decoded_fps: (!decoder_paused).then_some(window.decoded_fps),
             direct_release_fps: now
                 .direct_releases
                 .zip(prev.direct_releases)
                 .map(|(now, prev)| delta(now, prev) as f64 / secs),
-            decode_ms: Some(window.decode_ms),
+            decode_ms: (!decoder_paused).then_some(window.decode_ms),
             dropped: Some(now.decoder_dropped + now.superseded + now.direct_superseded),
             host_ms,
             verdict: match verdict.bottleneck {
