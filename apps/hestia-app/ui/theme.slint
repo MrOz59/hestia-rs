@@ -252,8 +252,12 @@ export global Theme {
     out property <bool> rainbow-effects: root.selection == 6;
     in-out property <bool> effects-motion: true;
     out property <int> spectrum-phase: root.rainbow-effects && root.effects-motion
-        ? floor(96 * mod(animation-tick(), 6100ms) / 6100ms) : 0;
+        ? root.spectrum-phase-at(animation-tick()) : 0;
+    pure public function spectrum-phase-at(clock: duration) -> int {
+        return floor(96 * mod(clock, 6100ms) / 6100ms);
+    }
     pure callback spectrum-heading(string, int) -> styled-text;
+    pure callback spectrum-color(int) -> color;
     pure callback voltage-paths(float, float, float, int) -> VoltagePaths;
     out property <color> primary-fill: root.rainbow-effects ? #241334 : root.accent;
     out property <color> primary-hover: root.rainbow-effects ? #301b46 : root.accent-hover;
@@ -348,7 +352,7 @@ export component FrostBackdrop inherits Rectangle {
 // Tiny front reflections stay visible over the frosted panels. Stagger
 // their timing and use a soft halo so they read like reflections on ice.
 export component FrostGlints inherits Rectangle {
-    private property <duration> clock: animation-tick();
+    in property <duration> clock: animation-tick();
     for i in 24: Rectangle {
         private property <duration> period: 2400ms + mod(i * 487ms, 2200ms);
         private property <float> phase: mod(root.clock + i * 719ms, self.period) / self.period;
@@ -376,7 +380,8 @@ export component FrostGlints inherits Rectangle {
 export component VoltageTrace inherits Rectangle {
     in property <length> corner-radius: Theme.radius;
     in property <length> phase-offset;
-    private property <int> tick: floor(mod(animation-tick(), 900000ms) / 33ms + root.phase-offset / 6px);
+    in property <duration> clock: animation-tick();
+    private property <int> tick: floor(mod(root.clock, 900000ms) / 33ms + root.phase-offset / 6px);
     private property <VoltagePaths> strands: Theme.voltage-paths(root.width / 1px, root.height / 1px, root.corner-radius / 1px, root.tick);
 
     Path {

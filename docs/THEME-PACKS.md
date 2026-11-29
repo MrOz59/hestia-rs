@@ -8,7 +8,7 @@
 
 To remove themes from your list, open **Settings → Appearance → Theme → Manage themes**, check any built-in or imported themes, and choose **Remove selected**. If the active theme is removed, Hestia RS selects an available theme. An empty list uses the default appearance. Choose **Restore built-in themes** in the same menu to bring back the built-ins, or load a ZIP again to bring back an imported pack.
 
-**Settings → Loading screen** offers Flame, Pulse, Orbit and Still. They use the current theme colors. Preview the selected animation in Settings without connecting to a host.
+**Settings → Loading screen** offers Flame, Pulse, Orbit and Still. Each uses the current theme palette. Frosted Glass adds ice and glints, and Electric sends arcs around the progress bar. With Dark Rainbow, the rings carry color outward in Pulse, the lights change hue as they travel in Orbit, and the Flame colors rise with the embers. Still pauses the artwork and theme effects. Preview any combination in Settings without connecting to a host.
 
 ## Make and share a pack
 

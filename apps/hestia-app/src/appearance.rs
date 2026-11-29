@@ -248,6 +248,10 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
 
 pub(crate) fn install(ui: &AppWindow, data_dir: PathBuf, picker: theme_file::Picker) {
     ui.global::<Theme>().on_spectrum_heading(spectrum_heading);
+    ui.global::<Theme>().on_spectrum_color(|phase| {
+        let [r, g, b] = spectrum_rgb(phase, 0);
+        Color::from_rgb_u8(r, g, b)
+    });
     ui.global::<Theme>().on_voltage_paths(voltage_paths);
     let saved = Store::open(&data_dir)
         .and_then(|store| store.load_appearance())
@@ -479,30 +483,36 @@ fn edge_point(width: f32, height: f32, radius: f32, mut distance: f32, offset: f
     (radius, -offset)
 }
 
+const SPECTRUM_COLORS: [[usize; 3]; 7] = [
+    [255, 116, 157],
+    [255, 209, 113],
+    [122, 251, 184],
+    [114, 230, 255],
+    [191, 156, 255],
+    [255, 133, 239],
+    [255, 116, 157],
+];
+const SPECTRUM_CYCLE: usize = 96;
+
+fn spectrum_rgb(phase: i32, offset: usize) -> [u8; 3] {
+    let phase = phase.rem_euclid(SPECTRUM_CYCLE as i32) as usize;
+    let breath = 0.90 + 0.10 * (phase as f32 * 2.0 * std::f32::consts::TAU / SPECTRUM_CYCLE as f32).cos();
+    let position = (offset + SPECTRUM_CYCLE - phase) % SPECTRUM_CYCLE * (SPECTRUM_COLORS.len() - 1);
+    let stop = position / SPECTRUM_CYCLE;
+    let mix = position % SPECTRUM_CYCLE;
+    [0, 1, 2].map(|k| {
+        let value = (SPECTRUM_COLORS[stop][k] * (SPECTRUM_CYCLE - mix) + SPECTRUM_COLORS[stop + 1][k] * mix) as f32
+            / SPECTRUM_CYCLE as f32;
+        (value * breath).round() as u8
+    })
+}
+
 pub(crate) fn spectrum_heading(title: SharedString, phase: i32) -> StyledText {
-    const COLORS: [[usize; 3]; 7] = [
-        [255, 116, 157],
-        [255, 209, 113],
-        [122, 251, 184],
-        [114, 230, 255],
-        [191, 156, 255],
-        [255, 133, 239],
-        [255, 116, 157],
-    ];
-    const CYCLE: usize = 96;
-    let phase = phase.rem_euclid(CYCLE as i32) as usize;
-    let breath = 0.90 + 0.10 * (phase as f32 * 2.0 * std::f32::consts::TAU / CYCLE as f32).cos();
     let steps = title.chars().count().saturating_sub(1).max(1);
     let mut markup = String::from("**");
     for (i, letter) in title.chars().enumerate() {
-        let offset = i * 5 * CYCLE / (steps * (COLORS.len() - 1));
-        let position = (offset + CYCLE - phase) % CYCLE * (COLORS.len() - 1);
-        let stop = position / CYCLE;
-        let mix = position % CYCLE;
-        let [r, g, b] = [0, 1, 2].map(|k| {
-            let value = (COLORS[stop][k] * (CYCLE - mix) + COLORS[stop + 1][k] * mix) as f32 / CYCLE as f32;
-            (value * breath).round() as u8
-        });
+        let offset = i * 5 * SPECTRUM_CYCLE / (steps * (SPECTRUM_COLORS.len() - 1));
+        let [r, g, b] = spectrum_rgb(phase, offset);
         // Numeric entities keep title characters separate from the markup.
         let _ = write!(
             markup,
