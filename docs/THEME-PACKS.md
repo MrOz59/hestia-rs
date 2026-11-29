@@ -8,7 +8,7 @@
 
 To remove themes from your list, open **Settings → Appearance → Theme → Manage themes**, check any built-in or imported themes, and choose **Remove selected**. If the active theme is removed, Hestia RS selects an available theme. An empty list uses the default appearance. Choose **Restore built-in themes** in the same menu to bring back the built-ins, or load a ZIP again to bring back an imported pack.
 
-**Settings → Loading screen** offers Flame, Pulse, Orbit and Still. They use the current theme colors. Preview the selected animation in Settings without connecting to a host.
+**Settings → Loading screen** offers Flame, Pulse, Orbit and Still. They use the current theme colors. Dark Rainbow cycles the app title and artwork colors in Flame, Pulse and Orbit. Still shows the rainbow colors with motion paused. Preview the selected animation in Settings without connecting to a host.
 
 ## Make and share a pack
 

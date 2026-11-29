@@ -252,8 +252,12 @@ export global Theme {
     out property <bool> rainbow-effects: root.selection == 6;
     in-out property <bool> effects-motion: true;
     out property <int> spectrum-phase: root.rainbow-effects && root.effects-motion
-        ? floor(96 * mod(animation-tick(), 6100ms) / 6100ms) : 0;
+        ? root.spectrum-phase-at(animation-tick()) : 0;
+    pure public function spectrum-phase-at(clock: duration) -> int {
+        return floor(96 * mod(clock, 6100ms) / 6100ms);
+    }
     pure callback spectrum-heading(string, int) -> styled-text;
+    pure callback spectrum-color(int) -> color;
     pure callback voltage-paths(float, float, float, int) -> VoltagePaths;
     out property <color> primary-fill: root.rainbow-effects ? #241334 : root.accent;
     out property <color> primary-hover: root.rainbow-effects ? #301b46 : root.accent-hover;
