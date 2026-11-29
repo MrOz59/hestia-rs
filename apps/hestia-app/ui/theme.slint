@@ -352,7 +352,7 @@ export component FrostBackdrop inherits Rectangle {
 // Tiny front reflections stay visible over the frosted panels. Stagger
 // their timing and use a soft halo so they read like reflections on ice.
 export component FrostGlints inherits Rectangle {
-    private property <duration> clock: animation-tick();
+    in property <duration> clock: animation-tick();
     for i in 24: Rectangle {
         private property <duration> period: 2400ms + mod(i * 487ms, 2200ms);
         private property <float> phase: mod(root.clock + i * 719ms, self.period) / self.period;
@@ -380,7 +380,8 @@ export component FrostGlints inherits Rectangle {
 export component VoltageTrace inherits Rectangle {
     in property <length> corner-radius: Theme.radius;
     in property <length> phase-offset;
-    private property <int> tick: floor(mod(animation-tick(), 900000ms) / 33ms + root.phase-offset / 6px);
+    in property <duration> clock: animation-tick();
+    private property <int> tick: floor(mod(root.clock, 900000ms) / 33ms + root.phase-offset / 6px);
     private property <VoltagePaths> strands: Theme.voltage-paths(root.width / 1px, root.height / 1px, root.corner-radius / 1px, root.tick);
 
     Path {
