@@ -1,7 +1,8 @@
 //! Turns a second of stream statistics into a plain-language verdict: is
 //! the stream healthy, and if not, is it the network, the decoder, the
 //! presentation or the host? A session tracks consecutive throughput deficits
-//! and checks the assembler's recovery state before scoring competing causes.
+//! and quiet windows and checks the assembler's recovery state before scoring
+//! competing causes.
 
 /// A window needs this many frames before it is judged.
 const MIN_FRAMES_TO_JUDGE: f64 = 10.0;
@@ -18,6 +19,7 @@ pub enum Bottleneck {
     None,
     Network,
     WaitingForIdr,
+    NoVideo,
     Decode,
     Render,
     Host,
@@ -28,6 +30,7 @@ impl Bottleneck {
         match self {
             Self::None => "ok",
             Self::WaitingForIdr => "waiting for IDR",
+            Self::NoVideo => "no video arriving",
             Self::Network => "network",
             Self::Decode => "decode",
             Self::Render => "client frame drops",
@@ -43,6 +46,8 @@ pub struct Window {
     /// Complete frames forwarded to the decoder.
     pub received_fps: f64,
     pub decoded_fps: f64,
+    /// Direct video lacked a stable Android surface during this window.
+    pub decoder_paused: bool,
     pub skipped_waiting_idr_fps: f64,
     /// Average decode (+ conversion) time per decoded frame.
     pub decode_ms: f64,
@@ -67,14 +72,26 @@ pub struct Diagnosis {
 #[derive(Default)]
 pub struct DiagnosisTracker {
     previous_deficit: bool,
+    has_decoded_video: bool,
+    previous_silence: bool,
 }
 
 impl DiagnosisTracker {
     pub fn sample(&mut self, w: &Window) -> Diagnosis {
-        let deficit = w.received_fps >= MIN_FRAMES_TO_JUDGE && w.decoded_fps < w.received_fps * 0.95;
+        let deficit =
+            !w.decoder_paused && w.received_fps >= MIN_FRAMES_TO_JUDGE && w.decoded_fps < w.received_fps * 0.95;
         let sustained = self.previous_deficit && deficit;
         self.previous_deficit = deficit;
-        classify(w, sustained)
+        // Wait for playback and two quiet windows before flagging a freeze.
+        let silent = !w.decoder_paused
+            && self.has_decoded_video
+            && w.received_fps == 0.0
+            && w.skipped_waiting_idr_fps == 0.0
+            && w.decoded_fps == 0.0;
+        let sustained_silence = self.previous_silence && silent;
+        self.previous_silence = silent;
+        self.has_decoded_video |= w.decoded_fps > 0.0;
+        classify(w, sustained, sustained_silence)
     }
 }
 
@@ -82,12 +99,12 @@ pub fn diagnose(w: &Window) -> Diagnosis {
     DiagnosisTracker::default().sample(w)
 }
 
-fn classify(w: &Window, sustained_deficit: bool) -> Diagnosis {
+fn classify(w: &Window, sustained_deficit: bool, sustained_silence: bool) -> Diagnosis {
     if w.skipped_waiting_idr_fps > 0.0 && w.received_fps < MIN_FRAMES_TO_JUDGE {
         return waiting_for_idr(w);
     }
     // Frames arrive but none come out: the decoder is failing, not slow.
-    if w.decoded_fps < 0.5 && w.received_fps >= MIN_FRAMES_TO_JUDGE {
+    if !w.decoder_paused && w.decoded_fps < 0.5 && w.received_fps >= MIN_FRAMES_TO_JUDGE {
         return Diagnosis {
             bottleneck: Bottleneck::Decode,
             summary: "The video decoder isn't producing pictures. If this lasts, turn off Hardware decoding in the settings.",
@@ -109,7 +126,11 @@ fn classify(w: &Window, sustained_deficit: bool) -> Diagnosis {
             ),
         };
     }
-    if w.decoded_fps < MIN_FRAMES_TO_JUDGE && !sustained_deficit && w.network_drop_pct < DROP_PERCENT_THRESHOLD {
+    if w.decoded_fps < MIN_FRAMES_TO_JUDGE
+        && !sustained_deficit
+        && !sustained_silence
+        && w.network_drop_pct < DROP_PERCENT_THRESHOLD
+    {
         return Diagnosis::default();
     }
     let budget_ms = 1000.0 / f64::from(if w.target_fps > 0 { w.target_fps } else { 60 });
@@ -123,7 +144,11 @@ fn classify(w: &Window, sustained_deficit: bool) -> Diagnosis {
     let render = w.display_drop_pct / DROP_PERCENT_THRESHOLD;
     let host = w.host_ms.unwrap_or(0.0) / HOST_LATENCY_HIGH_MS;
 
-    let mut dominant = Bottleneck::None;
+    let mut dominant = if sustained_silence {
+        Bottleneck::NoVideo
+    } else {
+        Bottleneck::None
+    };
     let mut best = 1.0;
     if network >= best {
         best = network;
@@ -152,6 +177,11 @@ fn classify(w: &Window, sustained_deficit: bool) -> Diagnosis {
             key_metric: String::new(),
         },
         Bottleneck::WaitingForIdr => waiting_for_idr(w),
+        Bottleneck::NoVideo => Diagnosis {
+            bottleneck: dominant,
+            summary: "No video frames are arriving.",
+            key_metric: "0 fps assembled or decoded".into(),
+        },
         Bottleneck::Network => Diagnosis {
             bottleneck: dominant,
             summary: "The network is dropping frames. Lower the bitrate, or move closer to the access point / use a wired connection.",
@@ -224,6 +254,7 @@ impl SpikeHistory {
         let causes = [
             Bottleneck::WaitingForIdr,
             Bottleneck::Network,
+            Bottleneck::NoVideo,
             Bottleneck::Decode,
             Bottleneck::Render,
             Bottleneck::Host,
@@ -252,6 +283,7 @@ mod tests {
             target_fps: 60,
             received_fps: 60.0,
             decoded_fps: 60.0,
+            decoder_paused: false,
             decode_ms: 3.0,
             skipped_waiting_idr_fps: 0.0,
             network_drop_pct: 0.0,
@@ -279,6 +311,49 @@ mod tests {
     }
 
     #[test]
+    fn flags_silence_only_after_playback_and_consecutive_quiet_windows() {
+        let quiet = Window {
+            target_fps: 60,
+            rtt_ms: 21,
+            ..Window::default()
+        };
+        let mut tracker = DiagnosisTracker::default();
+        assert_eq!(tracker.sample(&quiet), Diagnosis::default());
+        assert_eq!(tracker.sample(&quiet), Diagnosis::default());
+        assert_eq!(tracker.sample(&healthy()).bottleneck, Bottleneck::None);
+        assert_eq!(tracker.sample(&quiet), Diagnosis::default());
+        assert_eq!(tracker.sample(&quiet).bottleneck, Bottleneck::NoVideo);
+        assert_eq!(tracker.sample(&healthy()).bottleneck, Bottleneck::None);
+        assert_eq!(tracker.sample(&quiet), Diagnosis::default());
+    }
+
+    #[test]
+    fn network_and_keyframe_evidence_take_precedence_over_silence() {
+        let quiet = Window {
+            target_fps: 60,
+            ..Window::default()
+        };
+        let mut tracker = DiagnosisTracker::default();
+        tracker.sample(&healthy());
+        tracker.sample(&quiet);
+        for network in [
+            Window { rtt_ms: 350, ..quiet },
+            Window {
+                network_drop_pct: 100.0,
+                ..quiet
+            },
+        ] {
+            assert_eq!(tracker.sample(&network).bottleneck, Bottleneck::Network);
+        }
+        let waiting = Window {
+            skipped_waiting_idr_fps: 5.0,
+            ..quiet
+        };
+        assert_eq!(tracker.sample(&waiting).bottleneck, Bottleneck::WaitingForIdr);
+        assert_eq!(tracker.sample(&quiet), Diagnosis::default());
+    }
+
+    #[test]
     fn a_decoder_making_no_pictures_is_called_out() {
         let d = diagnose(&Window {
             received_fps: 38.0,
@@ -289,6 +364,41 @@ mod tests {
         assert_eq!(d.bottleneck, Bottleneck::Decode);
         assert_eq!(d.key_metric, "0 of 38 fps decoded");
         assert!(d.summary.contains("Hardware decoding"));
+    }
+
+    #[test]
+    fn surface_loss_skips_decoder_verdicts_but_preserves_transport_evidence() {
+        let paused = Window {
+            received_fps: 11.0,
+            decoded_fps: 0.0,
+            decoder_paused: true,
+            ..healthy()
+        };
+        let mut tracker = DiagnosisTracker::default();
+        tracker.sample(&healthy());
+        assert_eq!(tracker.sample(&paused), Diagnosis::default());
+        assert_eq!(tracker.sample(&paused), Diagnosis::default());
+        let quiet = Window {
+            received_fps: 0.0,
+            ..paused
+        };
+        assert_eq!(tracker.sample(&quiet), Diagnosis::default());
+        assert_eq!(tracker.sample(&quiet), Diagnosis::default());
+        let lost = Window {
+            network_drop_pct: 8.0,
+            ..paused
+        };
+        assert_eq!(tracker.sample(&lost).bottleneck, Bottleneck::Network);
+        let waiting = Window {
+            skipped_waiting_idr_fps: 12.0,
+            ..quiet
+        };
+        assert_eq!(tracker.sample(&waiting).bottleneck, Bottleneck::WaitingForIdr);
+        let active = Window {
+            decoder_paused: false,
+            ..paused
+        };
+        assert_eq!(tracker.sample(&active).bottleneck, Bottleneck::Decode);
     }
 
     #[test]
@@ -394,5 +504,10 @@ mod tests {
             h.record(Bottleneck::None);
         }
         assert_eq!(h.summarize(), None, "old spikes roll out of the window");
+        h.record(Bottleneck::NoVideo);
+        assert_eq!(
+            h.summarize().as_deref(),
+            Some("1 spike in the last ~1 min (mostly no video arriving)")
+        );
     }
 }

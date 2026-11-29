@@ -85,6 +85,12 @@ pub(crate) fn is_current(generation: u64) -> bool {
     slot().generation == generation
 }
 
+/// Identifies the available surface without taking a window reference.
+pub fn surface_generation() -> Option<u64> {
+    let slot = slot();
+    slot.window.as_ref().map(|_| slot.generation)
+}
+
 /// Waits a little for the surface: the helper adds it on the UI thread
 /// while the stream starts, so it can arrive just after the decoder.
 pub(crate) fn wait_for_surface(timeout: Duration) -> Option<(u64, NativeWindow)> {

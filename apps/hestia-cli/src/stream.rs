@@ -245,6 +245,7 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
                         } else {
                             received as f64 / secs
                         },
+                        decoder_paused: false,
                         decode_ms: decode_stats.as_ref().map_or(0.0, |d| d.mean_decode_ms()),
                         skipped_waiting_idr_fps: skipped as f64 / secs,
                         rtt_ms: stats.rtt_ms,
