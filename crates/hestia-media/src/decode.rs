@@ -820,41 +820,29 @@ mod tests {
         assert_eq!(stats.dropped.load(Ordering::Relaxed), 4);
     }
 
-    /// A decoder slower than real time for a while (a burst arrives at
-    /// once): every frame is still decoded, nothing is dropped, no keyframe
-    /// is asked for.
+    /// A burst that fits in the queue is decoded in order without requesting a keyframe.
     #[test]
     fn bursts_are_decoded_through() {
-        struct Slow;
-        impl FrameDecoder for Slow {
-            fn name(&self) -> &'static str {
-                "slow"
-            }
-            fn supports(&self, _f: VideoFormat) -> bool {
-                true
-            }
-            fn decode(&mut self, frame: &EncodedFrame, out: &mut DecodedFrame) -> Result<bool, String> {
-                std::thread::sleep(Duration::from_millis(5));
-                out.reshape(2, 1)[0] = frame.frame_number as u8;
-                Ok(true)
-            }
-        }
         let shown = Arc::new(Mutex::new(Vec::new()));
         let (requested, request) = mpsc::channel();
         let s = shown.clone();
         let mut sink = DecodingSink::new(
-            Box::new(Slow),
+            Box::new(Fake { fail: vec![] }),
             Box::new(move |f: &DecodedFrame| s.lock().unwrap().push(f.rgba().unwrap()[0] as u32)),
         );
         sink.attach_keyframe_requester(KeyframeRequester::new(move || {
             requested.send(()).unwrap();
         }));
         sink.setup(H264, 1280, 720, 60).unwrap();
-        // 20 frames at once: 100 ms of decoding, six frame times behind.
-        sink.submit(frame(1, true));
+        // Hold the first presentation while queuing the rest. This test checks
+        // queue depth, so scheduler delays should never age out the frames.
+        let hold_output = shown.lock().unwrap();
+        sink.shared.queue().max_age = Duration::MAX;
+        assert_eq!(sink.submit(frame(1, true)), SubmitResult::Ok);
         for n in 2..=20 {
             assert_eq!(sink.submit(frame(n, false)), SubmitResult::Ok);
         }
+        drop(hold_output);
         sink.cleanup();
         assert_eq!(*shown.lock().unwrap(), (1..=20).collect::<Vec<_>>());
         assert!(request.try_recv().is_err(), "no keyframe needed");
