@@ -5,7 +5,7 @@
 // step. `refocus` (bumped by the window when a dialog closes) resets it.
 
 import { Theme, Nav, Icon, Focusable, Page, ActionButton, IconButton, Chip, Loader, TextField, Modal, DialogTitle, DialogText, ThemeHeading, VoltageTrace } from "theme.slint";
-import { Group, SwitchRow, ChoiceRow, SliderRow, ActionRow, InfoRow, FieldRow, ProfileRow, OptionSheet, ThemePackManager, InstalledThemePack, TopBar, EmptyState } from "controls.slint";
+import { Group, SwitchRow, ChoiceRow, BitrateRow, BitrateEditor, ActionRow, InfoRow, FieldRow, ProfileRow, OptionSheet, ThemePackManager, InstalledThemePack, TopBar, EmptyState } from "controls.slint";
 
 export struct HostCard {
     id: string,
@@ -1461,6 +1461,7 @@ export component SettingsPage inherits Page {
     in-out property <int> frame-pacing;
     in-out property <bool> show-video-through-loss;
     in property <bool> android;
+    in property <length> keyboard-overlap;
     in property <bool> physical-keyboard;
     in property <string> host-name;
     in-out property <string> shortcut-disconnect;
@@ -1509,6 +1510,9 @@ export component SettingsPage inherits Page {
     property <int> preview-row: 38;
     property <string> custom-text;
     property <string> profile-text;
+    private property <float> minimum-bitrate: 0.5;
+    private property <float> maximum-bitrate: 3000;
+    private property <int> bitrate-editor: -1;
 
     // Focus: the header's Back (-2) and Save (-3), then the rows in page
     // order: Theme (36), loading screen (37, 38), 0…3, Frame pacing (35), 4,
@@ -1560,7 +1564,7 @@ export component SettingsPage inherits Page {
         }
     }
     pure function at(i: int) -> bool {
-        return root.sheet < 0 && !root.managing-themes && root.nav == i;
+        return root.sheet < 0 && root.bitrate-editor < 0 && !root.managing-themes && root.nav == i;
     }
     // Step handles the platform-specific rows and the video-through-loss switch.
     pure function pos(i: int) -> int {
@@ -1633,6 +1637,13 @@ export component SettingsPage inherits Page {
             return true;
         }
         return false;
+    }
+    function close-bitrate-editor() {
+        root.nav = Nav.keyboard ? root.bitrate-editor : -1;
+        root.bitrate-editor = -1;
+        if (!Nav.keyboard) {
+            home-scope.focus();
+        }
     }
     function choose(id: int, i: int) {
         if (id == 0) {
@@ -1874,14 +1885,11 @@ export component SettingsPage inherits Page {
                             picked(i) => { root.choose(35, i); }
                             open => { root.sheet = 35; }
                         }
-                        SliderRow {
+                        BitrateRow {
                             label: "Bitrate";
                             hint: "Higher looks sharper and needs a faster network";
-                            value-text: (Math.round(root.bitrate-mbps * 4) / 4) + " Mbps";
-                            minimum: 1;
-                            maximum: 200;
-                            step: 0.5;
-                            key-step: 1;
+                            minimum: root.minimum-bitrate;
+                            maximum: root.maximum-bitrate;
                             value <=> root.bitrate-mbps;
                             want-focus: root.at(4);
                             nav(k) => {
@@ -1893,19 +1901,19 @@ export component SettingsPage inherits Page {
                             moved(v) => {
                                 root.preset = 0;
                             }
+                            clicked => { root.bitrate-editor = 4; }
                         }
-                        if root.android: SliderRow {
+                        if root.android: BitrateRow {
                             label: "Metered bitrate";
                             hint: "Lower the video bitrate request on metered networks";
-                            value-text: root.metered-bitrate-mbps == 0 ? "Off" : root.metered-bitrate-mbps + " Mbps";
-                            minimum: 0;
-                            maximum: 50;
-                            step: 0.5;
+                            minimum: root.minimum-bitrate;
+                            maximum: root.maximum-bitrate;
                             key-step: 0.5;
                             value <=> root.metered-bitrate-mbps;
                             want-focus: root.at(24);
                             nav(k) => { return root.move(24, k); }
                             entered => { root.nav = 24; }
+                            clicked => { root.bitrate-editor = 24; }
                         }
                         ChoiceRow {
                             label: "Codec";
@@ -2434,6 +2442,26 @@ export component SettingsPage inherits Page {
             root.theme = remaining-theme;
             return true;
         }
+    }
+    if root.bitrate-editor >= 0: BitrateEditor {
+        width: 100%;
+        height: 100%;
+        bottom-inset: root.keyboard-overlap;
+        title: root.bitrate-editor == 4 ? "Bitrate" : "Metered bitrate";
+        current-value: root.bitrate-editor == 4 ? root.bitrate-mbps : root.metered-bitrate-mbps;
+        minimum: root.minimum-bitrate;
+        maximum: root.maximum-bitrate;
+        can-disable: root.bitrate-editor == 24;
+        applied(mbps) => {
+            if (root.bitrate-editor == 4) {
+                root.bitrate-mbps = mbps;
+                root.preset = 0;
+            } else {
+                root.metered-bitrate-mbps = mbps;
+            }
+            root.close-bitrate-editor();
+        }
+        dismissed => { root.close-bitrate-editor(); }
     }
 }
 
