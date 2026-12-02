@@ -10,6 +10,8 @@ use crate::ui::{AppCard, HostCard, SettingsForm, View};
 pub const RESOLUTIONS: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
 pub const FRAME_RATES: [u32; 5] = [30, 60, 90, 120, 144];
 pub const VIDEO_SCALES: [VideoScale; 3] = [VideoScale::Fit, VideoScale::Fill, VideoScale::Stretch];
+const MIN_BITRATE_KBPS: u32 = 500;
+const MAX_BITRATE_KBPS: u32 = 3_000_000;
 
 /// Resolution and frame-rate choices: the common ones, this display's
 /// native mode and whatever is currently set (a preset may pick an
@@ -56,9 +58,9 @@ pub fn parse_resolution(text: &str) -> Option<(u32, u32)> {
     ((320..=7680).contains(&w) && (200..=4320).contains(&h)).then_some((w & !1, h & !1))
 }
 
-/// Kbps from the slider's Mbps, in 250 kbps steps (presets use quarters).
+/// Kbps from the form's Mbps.
 pub fn bitrate_from_mbps(mbps: f32) -> u32 {
-    (((mbps * 4.0).round() / 4.0) * 1000.0).round().clamp(500.0, 500_000.0) as u32
+    ((mbps * 1_000.0).round() as u32).clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS)
 }
 
 pub fn preset_hint(native: Option<(u32, u32, u32)>) -> String {
@@ -365,8 +367,8 @@ mod mode_tests {
     fn the_settings_form_round_trips() {
         let native = Some((2400, 1080, 120));
         let mut s = StreamSettings::default();
-        (s.width, s.height, s.fps, s.bitrate_kbps) = (2400, 1080, 120, 46_250);
-        s.metered_bitrate_kbps = 2_500;
+        (s.width, s.height, s.fps, s.bitrate_kbps) = (2400, 1080, 120, 3_000_000);
+        s.metered_bitrate_kbps = 1_024_123;
         s.hdr = true;
         s.gpu_video = false;
         s.direct_video = false;
@@ -395,10 +397,12 @@ mod mode_tests {
     }
 
     #[test]
-    fn bitrate_keeps_quarter_megabits() {
+    fn bitrate_keeps_kilobit_precision() {
         assert_eq!(bitrate_from_mbps(46.25), 46_250);
         assert_eq!(bitrate_from_mbps(3.5), 3_500);
-        assert_eq!(bitrate_from_mbps(23.61), 23_500);
+        assert_eq!(bitrate_from_mbps(23.611), 23_611);
         assert_eq!(bitrate_from_mbps(0.0), 500);
+        assert_eq!(bitrate_from_mbps(3_000.0), 3_000_000);
+        assert_eq!(bitrate_from_mbps(3_000.5), 3_000_000);
     }
 }
