@@ -818,6 +818,12 @@ export component AppsPage inherits Page {
     // Forget (-5); the stream profile (-7); Resume (-6) and Quit (-4) on
     // the running app.
     property <int> nav: -1;
+    changed app-running => {
+        if (!root.app-running && (root.nav == -6 || root.nav == -4)) {
+            root.nav = -1;
+            root.focus-first();
+        }
+    }
     focus-first => {
         if (root.nav == -1) {
             root.nav = root.app-running ? -6 : (root.apps.length > 0 ? 0 : -2);
