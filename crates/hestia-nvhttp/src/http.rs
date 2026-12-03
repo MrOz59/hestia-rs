@@ -5,7 +5,7 @@
 //! (plus rustls for HTTPS) cover everything and keep the dependency tree small
 //! for Android. HTTP/2, keep-alive and redirects are deliberately absent.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -248,18 +248,19 @@ pub fn exchange<S: Read + Write>(stream: &mut S, host_header: &str, request: &Re
 /// Reads one response. Tolerates peers that drop the connection (or skip TLS
 /// close_notify) once the body is complete.
 pub fn read_response<R: Read>(reader: &mut R) -> io::Result<Response> {
+    const HEADER_END: &[u8] = b"\r\n\r\n";
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 8192];
 
     // Headers
     let header_end = loop {
-        if let Some(i) = find(&buf, b"\r\n\r\n") {
-            break i;
-        }
-        if buf.len() > MAX_HEADER_BYTES {
+        let remaining = MAX_HEADER_BYTES + HEADER_END.len() - buf.len();
+        if remaining == 0 {
             return Err(invalid("response headers too large"));
         }
-        let n = read_tolerant(reader, &mut chunk)?;
+        let start = buf.len().saturating_sub(HEADER_END.len() - 1);
+        let read_len = remaining.min(chunk.len());
+        let n = read_tolerant(reader, &mut chunk[..read_len])?;
         if n == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -267,6 +268,9 @@ pub fn read_response<R: Read>(reader: &mut R) -> io::Result<Response> {
             ));
         }
         buf.extend_from_slice(&chunk[..n]);
+        if let Some(end) = find(&buf[start..], HEADER_END) {
+            break start + end;
+        }
     };
 
     let head = std::str::from_utf8(&buf[..header_end]).map_err(|_| invalid("non UTF-8 headers"))?;
@@ -291,7 +295,7 @@ pub fn read_response<R: Read>(reader: &mut R) -> io::Result<Response> {
         headers,
         body: Vec::new(),
     };
-    let mut body = buf[header_end + 4..].to_vec();
+    let body_start = header_end + HEADER_END.len();
 
     let chunked = response
         .header("transfer-encoding")
@@ -299,21 +303,12 @@ pub fn read_response<R: Read>(reader: &mut R) -> io::Result<Response> {
     let content_length = response.header("content-length").and_then(|v| v.parse::<usize>().ok());
 
     if chunked {
-        loop {
-            if let Some(decoded) = decode_chunked(&body)? {
-                response.body = decoded;
-                return Ok(response);
-            }
-            let n = read_tolerant(reader, &mut chunk)?;
-            if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated chunked body"));
-            }
-            body.extend_from_slice(&chunk[..n]);
-            if body.len() > MAX_BODY_BYTES {
-                return Err(invalid("response body too large"));
-            }
-        }
-    } else if let Some(len) = content_length {
+        response.body = read_chunked((&buf[body_start..]).chain(reader), MAX_BODY_BYTES)?;
+        return Ok(response);
+    }
+
+    let mut body = buf[body_start..].to_vec();
+    if let Some(len) = content_length {
         if len > MAX_BODY_BYTES {
             return Err(invalid("response body too large"));
         }
@@ -355,26 +350,38 @@ fn read_tolerant<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
     }
 }
 
-/// Returns the decoded body once the terminating chunk is present.
-fn decode_chunked(data: &[u8]) -> io::Result<Option<Vec<u8>>> {
-    let mut out = Vec::new();
-    let mut pos = 0;
+/// Decodes a chunked response while bounding the bytes consumed, including framing.
+fn read_chunked<R: Read>(reader: R, limit: usize) -> io::Result<Vec<u8>> {
+    let mut reader = BufReader::new(reader).take(limit as u64);
+    let mut body = Vec::new();
+    let mut line = Vec::new();
     loop {
-        let Some(line_end) = find(&data[pos..], b"\r\n") else {
-            return Ok(None);
-        };
-        let line = std::str::from_utf8(&data[pos..pos + line_end]).map_err(|_| invalid("bad chunk header"))?;
-        let size_text = line.split(';').next().unwrap_or_default().trim();
-        let size = usize::from_str_radix(size_text, 16).map_err(|_| invalid("bad chunk size"))?;
-        pos += line_end + 2;
+        line.clear();
+        reader
+            .by_ref()
+            .take(MAX_HEADER_BYTES as u64)
+            .read_until(b'\n', &mut line)?;
+        let header = line
+            .strip_suffix(b"\r\n")
+            .ok_or_else(|| invalid("incomplete chunk header"))?;
+        let header = std::str::from_utf8(header).map_err(|_| invalid("bad chunk header"))?;
+        let size_text = header.split(';').next().unwrap_or_default().trim();
+        let size = u64::from_str_radix(size_text, 16).map_err(|_| invalid("bad chunk size"))?;
         if size == 0 {
-            return Ok(Some(out));
+            return Ok(body);
         }
-        if data.len() < pos + size + 2 {
-            return Ok(None);
+        // Leave enough room for the CRLF following the chunk data.
+        if size > reader.limit().saturating_sub(2) {
+            return Err(invalid("response body too large"));
         }
-        out.extend_from_slice(&data[pos..pos + size]);
-        pos += size + 2;
+        if io::copy(&mut reader.by_ref().take(size), &mut body)? != size {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated chunked body"));
+        }
+        let mut terminator = [0; 2];
+        reader.read_exact(&mut terminator)?;
+        if &terminator != b"\r\n" {
+            return Err(invalid("bad chunk terminator"));
+        }
     }
 }
 
@@ -435,11 +442,31 @@ mod tests {
     #[test]
     fn chunked_and_eof() {
         let mut s = fake("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n");
-        assert_eq!(read_response(&mut s.input).unwrap().body, b"abcde");
+        assert_eq!(read_response(&mut s).unwrap().body, b"abcde");
         let mut s = fake("HTTP/1.0 404 Not Found\r\n\r\nnope");
         let r = read_response(&mut s.input).unwrap();
         assert_eq!(r.status, 404);
         assert_eq!(r.text(), "nope");
+    }
+
+    #[test]
+    fn chunked_body_obeys_wire_budget() {
+        let chunks = &b"3\r\nabc\r\n0\r\n\r\n"[..];
+        assert_eq!(read_chunked(chunks, chunks.len()).unwrap(), b"abc");
+        assert_eq!(read_chunked(chunks, 7).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn response_header_limit_includes_delimiter_at_the_boundary() {
+        let prefix = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Label: ";
+        let padding = "a".repeat(MAX_HEADER_BYTES - prefix.len());
+        let valid = format!("{prefix}{padding}\r\n\r\n");
+        assert_eq!(read_response(&mut valid.as_bytes()).unwrap().status, 200);
+        let oversized = format!("{prefix}{padding}a\r\n\r\n");
+        assert_eq!(
+            read_response(&mut oversized.as_bytes()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
