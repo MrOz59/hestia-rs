@@ -58,10 +58,14 @@ impl StreamVideo {
         )
     }
 
-    pub(crate) fn for_launch(settings: &mut StreamSettings, window: &GpuWindow) -> Result<Self, String> {
+    pub(crate) fn for_launch(
+        settings: &mut StreamSettings,
+        window: &GpuWindow,
+        #[cfg_attr(not(target_os = "android"), allow(unused_variables))] host_modes: u32,
+    ) -> Result<Self, String> {
         #[cfg(target_os = "android")]
         if settings.hdr {
-            return select_android_hdr_video(settings, |settings| Self::select(settings, window));
+            return select_android_hdr_video(settings, host_modes, |settings| Self::select(settings, window));
         }
         Self::select(settings, window)
     }
@@ -132,6 +136,7 @@ impl StreamVideo {
 #[cfg(any(target_os = "android", test))]
 fn select_android_hdr_video(
     settings: &mut StreamSettings,
+    host_modes: u32,
     mut select: impl FnMut(&StreamSettings) -> Result<StreamVideo, String>,
 ) -> Result<StreamVideo, String> {
     use hestia_core::CodecPreference;
@@ -145,7 +150,7 @@ fn select_android_hdr_video(
         hdr.codec = CodecPreference::Auto;
     }
     if let Ok(video) = select(&hdr)
-        && video.decoder.1.iter().any(|format| format.ten_bit)
+        && hestia_core::stream::sdp::can_negotiate_hdr(&video.decoder.1, host_modes)
     {
         *settings = hdr;
         return Ok(video);
@@ -194,7 +199,7 @@ mod tests {
             } else {
                 CodecPreference::Auto
             };
-            let video = select_android_hdr_video(&mut effective, |attempt| {
+            let video = select_android_hdr_video(&mut effective, u32::MAX, |attempt| {
                 assert!(attempt.hdr && attempt.direct_video && attempt.hardware_decoding);
                 assert_eq!(attempt.codec, expected_codec);
                 Ok(StreamVideo {
@@ -219,7 +224,8 @@ mod tests {
     }
 
     #[test]
-    fn android_without_hdr10_reuses_the_saved_sdr_path() {
+    fn android_without_a_shared_hdr10_mode_reuses_the_saved_sdr_path() {
+        use hestia_core::nvhttp::codecs::SCM_AV1_MAIN10;
         let mut settings = StreamSettings {
             hdr: true,
             direct_video: false,
@@ -228,7 +234,7 @@ mod tests {
             ..Default::default()
         };
         let mut attempts = Vec::new();
-        let video = select_android_hdr_video(&mut settings, |attempt| {
+        let video = select_android_hdr_video(&mut settings, SCM_AV1_MAIN10, |attempt| {
             attempts.push((
                 attempt.hdr,
                 attempt.codec,
@@ -239,8 +245,12 @@ mod tests {
                 decoder: (
                     Box::new(ProbeDecoder),
                     vec![VideoFormat {
-                        codec: VideoCodec::H264,
-                        ten_bit: false,
+                        codec: if attempt.hdr {
+                            VideoCodec::Hevc
+                        } else {
+                            VideoCodec::H264
+                        },
+                        ten_bit: attempt.hdr,
                         yuv444: false,
                     }],
                 ),

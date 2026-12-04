@@ -139,8 +139,6 @@ impl HostSdp {
 
     /// Picks the first offered format supported by the host.
     pub fn negotiate_video(&self, wanted: &[VideoFormat], server_codec_modes: u32) -> Option<VideoFormat> {
-        use hestia_codec_flags::*;
-
         wanted.iter().copied().find(|format| {
             let advertised = match format.codec {
                 VideoCodec::H264 => true, // Legacy GameStream hosts always support baseline H.264.
@@ -152,21 +150,35 @@ impl HostSdp {
                     .filter_map(|line| line.trim().strip_prefix("a=rtpmap:"))
                     .any(|mapping| mapping.split_whitespace().nth(1) == Some("PYROWAVE/90000")),
             };
-            let required_flag = match (format.codec, format.ten_bit, format.yuv444) {
-                (VideoCodec::PyroWave, false, false) => SCM_PYROWAVE,
-                (_, false, false) => return advertised,
-                (VideoCodec::H264, false, true) => SCM_H264_HIGH8_444,
-                (VideoCodec::H264, true, _) | (VideoCodec::PyroWave, _, _) => return false,
-                (VideoCodec::Hevc, true, true) => SCM_HEVC_REXT10_444,
-                (VideoCodec::Hevc, true, false) => SCM_HEVC_MAIN10,
-                (VideoCodec::Hevc, false, true) => SCM_HEVC_REXT8_444,
-                (VideoCodec::Av1, true, true) => SCM_AV1_HIGH10_444,
-                (VideoCodec::Av1, true, false) => SCM_AV1_MAIN10,
-                (VideoCodec::Av1, false, true) => SCM_AV1_HIGH8_444,
-            };
-            advertised && server_codec_modes & required_flag != 0
+            advertised && server_codec_mode_supports(*format, server_codec_modes)
         })
     }
+}
+
+/// Check the server-info flags. RTSP must also advertise the codec itself.
+fn server_codec_mode_supports(format: VideoFormat, server_codec_modes: u32) -> bool {
+    use hestia_codec_flags::*;
+
+    let required_flag = match (format.codec, format.ten_bit, format.yuv444) {
+        (VideoCodec::PyroWave, false, false) => SCM_PYROWAVE,
+        (_, false, false) => return true,
+        (VideoCodec::H264, false, true) => SCM_H264_HIGH8_444,
+        (VideoCodec::H264, true, _) | (VideoCodec::PyroWave, _, _) => return false,
+        (VideoCodec::Hevc, true, true) => SCM_HEVC_REXT10_444,
+        (VideoCodec::Hevc, true, false) => SCM_HEVC_MAIN10,
+        (VideoCodec::Hevc, false, true) => SCM_HEVC_REXT8_444,
+        (VideoCodec::Av1, true, true) => SCM_AV1_HIGH10_444,
+        (VideoCodec::Av1, true, false) => SCM_AV1_MAIN10,
+        (VideoCodec::Av1, false, true) => SCM_AV1_HIGH8_444,
+    };
+    server_codec_modes & required_flag != 0
+}
+
+/// Whether the client and host advertise a common 10-bit video mode.
+pub fn can_negotiate_hdr(formats: &[VideoFormat], server_codec_modes: u32) -> bool {
+    formats
+        .iter()
+        .any(|format| format.ten_bit && server_codec_mode_supports(*format, server_codec_modes))
 }
 
 /// Server codec mode flags, duplicated here to keep this crate standalone.
