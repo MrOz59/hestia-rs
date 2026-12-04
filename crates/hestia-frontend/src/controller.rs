@@ -917,6 +917,15 @@ impl Controller {
                 if let Some(check) = hdr_check {
                     check.apply(&mut settings);
                     report::lock(&session_report).field("HDR compatibility", "requested", check.label());
+                    #[cfg(target_os = "android")]
+                    {
+                        let luminance = platform::hdr_display_luminance();
+                        report::lock(&session_report).field(
+                            "HDR compatibility",
+                            "display-reported target luminance",
+                            luminance,
+                        );
+                    }
                 }
                 // Apply this build's supported choices to imported profiles as well.
                 settings.codec = view::client_codec(settings.codec);
