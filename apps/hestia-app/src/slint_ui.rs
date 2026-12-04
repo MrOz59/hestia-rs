@@ -676,6 +676,8 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     ui.on_tools_open_web_ui(move || c.tools_open_web_ui());
     let c = controller.clone();
     ui.on_tools_host_report(move || c.tools_host_report());
+    let c = controller.clone();
+    ui.on_tools_check_hdr(move |mode| c.tools_check_hdr(mode));
 
     let c = controller.clone();
     ui.on_open_settings(move || c.open_settings());
