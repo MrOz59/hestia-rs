@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hestia_core::TouchMode;
 use hestia_core::diagnosis::{self, Bottleneck, SpikeHistory};
 use hestia_core::report::StatsSample;
 use hestia_core::shortcuts::{ShortcutAction, Shortcuts};
 use hestia_core::stream::input::Modifiers;
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
 use hestia_core::{LaunchedSession, ManagedStream, StreamHost};
+use hestia_core::{TouchMode, VideoRange};
 use hestia_media::{DecodeStats, DecodingSink};
 use log::{info, warn};
 
@@ -60,21 +60,28 @@ impl ActiveStream {
 
 #[derive(Default)]
 struct HdrStatus {
-    requested: bool,
+    requested: VideoRange,
     ten_bit: Option<bool>,
+    hdr10plus_negotiated: bool,
     host_hdr: Option<bool>,
     dynamic_metadata: bool,
 }
 
 impl HdrStatus {
     fn notice(&self) -> Option<&'static str> {
-        if !self.requested {
+        if !self.requested.is_hdr() {
             return None;
         }
         match (self.ten_bit, self.host_hdr) {
             (Some(false), _) => Some("The host and device could not negotiate a 10-bit codec. Streaming in SDR."),
             (_, Some(false)) => Some("The host is sending SDR for this session."),
             (_, Some(true)) if self.dynamic_metadata => Some("Receiving HDR10+ video and dynamic metadata."),
+            (_, Some(true)) if self.requested == VideoRange::Hdr10Plus && self.hdr10plus_negotiated => {
+                Some("Receiving HDR10. Waiting for HDR10+ metadata.")
+            }
+            (_, Some(true)) if self.requested == VideoRange::Hdr10Plus => {
+                Some("HDR10+ is unavailable for this stream. Receiving HDR10.")
+            }
             (_, Some(true)) => Some("Receiving HDR10 video."),
             _ => None,
         }
@@ -645,9 +652,10 @@ impl Controller {
     ) -> Result<(), String> {
         let (decoder, formats) = video.decoder;
         let mut config = launched.stream_config(&formats).map_err(|e| e.to_string())?;
-        config.hevc_hdr10plus = video.hevc_hdr10plus && launch.hdr_check != Some(super::hdr_check::HdrCheck::Hdr10);
+        let requested = launched.settings.video_range;
+        config.hevc_hdr10plus = requested == VideoRange::Hdr10Plus && video.hevc_hdr10plus;
         let hdr = Arc::new(Mutex::new(HdrStatus {
-            requested: launched.request.hdr,
+            requested,
             ..Default::default()
         }));
         if cfg!(target_os = "android") && launched.request.hdr {
@@ -754,7 +762,10 @@ impl Controller {
             return Err("cancelled".into());
         }
         let details = session.details();
-        hdr.lock().unwrap_or_else(|p| p.into_inner()).ten_bit = Some(details.video_format.ten_bit);
+        listener.update_hdr(|status| {
+            status.ten_bit = Some(details.video_format.ten_bit);
+            status.hdr10plus_negotiated = details.hevc_hdr10plus;
+        });
         let codec = format!("{:?}", details.video_format.codec);
         info!("streaming {size} {codec} from {}", launched.host.name);
         *listener.video.lock().unwrap_or_else(|p| p.into_inner()) = format!("{size}@{} {codec}", launched.request.fps);
@@ -1742,7 +1753,7 @@ mod tests {
     #[test]
     fn hdr_notice_distinguishes_ten_bit_video_from_hdr10_and_dynamic_metadata() {
         let mut status = super::HdrStatus {
-            requested: true,
+            requested: VideoRange::Hdr,
             ten_bit: Some(true),
             ..Default::default()
         };
@@ -1751,6 +1762,13 @@ mod tests {
         assert_eq!(status.notice(), Some("The host is sending SDR for this session."));
         status.host_hdr = Some(true);
         assert_eq!(status.notice(), Some("Receiving HDR10 video."));
+        status.requested = VideoRange::Hdr10Plus;
+        assert_eq!(
+            status.notice(),
+            Some("HDR10+ is unavailable for this stream. Receiving HDR10.")
+        );
+        status.hdr10plus_negotiated = true;
+        assert_eq!(status.notice(), Some("Receiving HDR10. Waiting for HDR10+ metadata."));
         status.dynamic_metadata = true;
         assert_eq!(status.notice(), Some("Receiving HDR10+ video and dynamic metadata."));
     }

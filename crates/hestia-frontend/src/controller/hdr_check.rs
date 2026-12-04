@@ -1,6 +1,6 @@
 //! An optional playback check using the normal stream and its report.
 
-use hestia_core::{CodecPreference, StreamSettings};
+use hestia_core::{CodecPreference, StreamSettings, VideoRange};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HdrCheck {
@@ -23,10 +23,10 @@ impl HdrCheck {
     }
 
     pub(super) fn apply(self, settings: &mut StreamSettings) {
-        settings.hdr = true;
-        settings.codec = match self {
-            Self::Hdr10Plus => CodecPreference::Hevc,
-            Self::Auto | Self::Hdr10 => CodecPreference::Auto,
+        (settings.video_range, settings.codec) = match self {
+            Self::Auto => (VideoRange::Hdr10Plus, CodecPreference::Auto),
+            Self::Hdr10 => (VideoRange::Hdr, CodecPreference::Auto),
+            Self::Hdr10Plus => (VideoRange::Hdr10Plus, CodecPreference::Hevc),
         };
     }
 

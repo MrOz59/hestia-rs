@@ -2,7 +2,7 @@
 
 use hestia_core::nvhttp::{AppInfo, codecs};
 use hestia_core::{
-    AudioLayout, CodecPreference, HostRecord, HostSnapshot, LaunchMode, Preset, StreamSettings, VideoScale,
+    AudioLayout, CodecPreference, HostRecord, HostSnapshot, LaunchMode, Preset, StreamSettings, VideoRange, VideoScale,
 };
 
 use crate::ui::{AppCard, HostCard, SettingsForm, View};
@@ -221,7 +221,7 @@ pub fn settings_form(s: &StreamSettings, native: Option<(u32, u32, u32)>) -> Set
             .collect(),
         codec: index(client_codecs().position(|c| c == s.codec)),
         audio: index(AUDIO_LAYOUTS.iter().position(|&a| a == s.audio)),
-        hdr: s.hdr,
+        video_range: index(VideoRange::ALL.iter().position(|&mode| mode == s.video_range)),
         virtual_display: s.virtual_display,
         host_audio: s.play_audio_on_host,
         gamescope: s.launch_mode == LaunchMode::Gamescope,
@@ -275,7 +275,10 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
         video_scale: VIDEO_SCALES[pick(form.video_scale, VIDEO_SCALES.len())],
         codec: client_codecs().nth(form.codec.max(0) as usize).unwrap_or_default(),
         audio: AUDIO_LAYOUTS[pick(form.audio, AUDIO_LAYOUTS.len())],
-        hdr: form.hdr,
+        video_range: VideoRange::ALL
+            .get(form.video_range as usize)
+            .copied()
+            .unwrap_or(base.video_range),
         virtual_display: form.virtual_display,
         play_audio_on_host: form.host_audio,
         launch_mode: if form.gamescope {
@@ -369,7 +372,7 @@ mod mode_tests {
         let mut s = StreamSettings::default();
         (s.width, s.height, s.fps, s.bitrate_kbps) = (2400, 1080, 120, 3_000_000);
         s.metered_bitrate_kbps = 1_024_123;
-        s.hdr = true;
+        s.video_range = VideoRange::Hdr10Plus;
         s.gpu_video = false;
         s.direct_video = false;
         s.allow_tearing = true;

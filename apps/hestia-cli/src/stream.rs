@@ -138,12 +138,12 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
 
     let (launched, ()) = client.launch_with_video(host_id, app.id, &DeviceInfo::default(), |info| {
         let mut settings = opts.settings.clone();
-        if settings.hdr
+        if settings.video_range.is_hdr()
             && settings.codec != hestia_core::CodecPreference::PyroWave
             && !hestia_core::stream::sdp::can_negotiate_hdr(&formats, info.codec_mode_support)
         {
             eprintln!("The host and client have no compatible HDR codec. Streaming in SDR.");
-            settings.hdr = false;
+            settings.video_range = hestia_core::VideoRange::Sdr;
         }
         Ok((settings, ()))
     })?;

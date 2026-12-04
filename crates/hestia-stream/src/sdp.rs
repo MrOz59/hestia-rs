@@ -141,6 +141,20 @@ impl HostSdp {
         (normal, high)
     }
 
+    /// Pick HEVC Main 10 for an HDR10+ request before trying the ordinary codec preference.
+    pub(crate) fn negotiate_hdr10plus(&self, wanted: &[VideoFormat], server_codec_modes: u32) -> Option<VideoFormat> {
+        let format = VideoFormat {
+            codec: VideoCodec::Hevc,
+            ten_bit: true,
+            yuv444: false,
+        };
+        if self.supports_hevc_hdr10plus() && wanted.contains(&format) {
+            self.negotiate_video(&[format], server_codec_modes)
+        } else {
+            None
+        }
+    }
+
     /// Picks the first offered format supported by the host.
     pub fn negotiate_video(&self, wanted: &[VideoFormat], server_codec_modes: u32) -> Option<VideoFormat> {
         wanted.iter().copied().find(|format| {
@@ -426,6 +440,31 @@ a=fmtp:97 surround-params=88001234567\n";
         let plain = HostSdp::new("a=x-ss-general.featureFlags:0\n");
         assert_eq!(plain.negotiate_video(&[hevc, h264], u32::MAX), Some(h264));
         assert_eq!(plain.negotiate_video(&[hevc, av1], u32::MAX), None);
+    }
+
+    #[test]
+    fn hdr10plus_prefers_common_hevc_main10_when_the_host_offers_it() {
+        use hestia_codec_flags::{SCM_AV1_MAIN10, SCM_HEVC_MAIN10};
+
+        let base = format!("{HERMES_DESCRIBE}\na=rtpmap:98 AV1/90000\n");
+        let standard_hdr = HostSdp::new(&base);
+        let hdr10plus = HostSdp::new(format!("{base}{HEVC_HDR10PLUS_ATTRIBUTE}\r\n"));
+        let hevc = VideoFormat {
+            codec: VideoCodec::Hevc,
+            ten_bit: true,
+            yuv444: false,
+        };
+        let av1 = VideoFormat {
+            codec: VideoCodec::Av1,
+            ..hevc
+        };
+        let formats = [av1, hevc];
+        let modes = SCM_HEVC_MAIN10 | SCM_AV1_MAIN10;
+        assert_eq!(hdr10plus.negotiate_video(&formats, modes), Some(av1));
+        assert_eq!(hdr10plus.negotiate_hdr10plus(&formats, modes), Some(hevc));
+        assert_eq!(hdr10plus.negotiate_hdr10plus(&formats, SCM_AV1_MAIN10), None);
+        assert_eq!(hdr10plus.negotiate_hdr10plus(&[av1], modes), None);
+        assert_eq!(standard_hdr.negotiate_hdr10plus(&formats, modes), None);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{AudioLayout, CodecPreference, LaunchMode, StreamSettings};
+use crate::settings::{AudioLayout, CodecPreference, LaunchMode, StreamSettings, VideoRange, deserialize_video_range};
 
 /// Longest profile name kept.
 pub const MAX_NAME_CHARS: usize = 40;
@@ -29,7 +29,8 @@ pub struct StreamProfile {
     pub preset: crate::Preset,
     pub codec: CodecPreference,
     pub audio: AudioLayout,
-    pub hdr: bool,
+    #[serde(alias = "hdr", deserialize_with = "deserialize_video_range")]
+    pub video_range: VideoRange,
     pub virtual_display: bool,
     pub scale_factor: u32,
     pub play_audio_on_host: bool,
@@ -69,7 +70,7 @@ impl StreamProfile {
             preset: s.preset,
             codec: s.codec,
             audio: s.audio,
-            hdr: s.hdr,
+            video_range: s.video_range,
             virtual_display: s.virtual_display,
             scale_factor: s.scale_factor,
             play_audio_on_host: s.play_audio_on_host,
@@ -88,7 +89,7 @@ impl StreamProfile {
             preset: self.preset,
             codec: self.codec,
             audio: self.audio,
-            hdr: self.hdr,
+            video_range: self.video_range,
             virtual_display: self.virtual_display,
             scale_factor: self.scale_factor,
             play_audio_on_host: self.play_audio_on_host,
@@ -123,7 +124,7 @@ mod tests {
             height: 2160,
             fps: 60,
             bitrate_kbps: 80_000,
-            hdr: true,
+            video_range: VideoRange::Hdr10Plus,
             ..StreamSettings::default()
         };
         let profile = StreamProfile::from_settings("TV 4K", &tv);
@@ -139,7 +140,7 @@ mod tests {
             (applied.width, applied.height, applied.bitrate_kbps),
             (3840, 2160, 80_000)
         );
-        assert!(applied.hdr);
+        assert_eq!(applied.video_range, VideoRange::Hdr10Plus);
         assert!(
             applied.onscreen_controller && !applied.hardware_decoding,
             "device side untouched"

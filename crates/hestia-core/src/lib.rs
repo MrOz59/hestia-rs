@@ -46,7 +46,8 @@ pub use hestia_stream as stream;
 pub use hostaddr::HostAddress;
 pub use presets::Preset;
 pub use settings::{
-    AudioLayout, CodecPreference, FramePacing, LaunchMode, StreamOrientation, StreamSettings, TouchMode, VideoScale,
+    AudioLayout, CodecPreference, FramePacing, LaunchMode, StreamOrientation, StreamSettings, TouchMode, VideoRange,
+    VideoScale,
 };
 pub use store::{DebugOptions, Store};
 
@@ -411,6 +412,7 @@ pub struct ManagedStream {
 /// The agreed media formats and encryption state, independent of the handshake.
 pub struct StreamDetails {
     pub video_format: stream::VideoFormat,
+    pub hevc_hdr10plus: bool,
     pub audio_format: stream::AudioFormat,
     pub encryption_enabled: u32,
     /// `x-ss-general.featureFlags` from the host (`stream::sdp::SS_FF_*`).
@@ -429,6 +431,7 @@ impl ManagedStream {
         let details = self.stream.negotiated();
         StreamDetails {
             video_format: details.video_format,
+            hevc_hdr10plus: details.hevc_hdr10plus,
             audio_format: details.audio_format,
             encryption_enabled: details.encryption_enabled,
             host_feature_flags: details.host_feature_flags,
@@ -1429,7 +1432,7 @@ impl HestiaClient {
 
         let (settings, video) = select(&server_info)?;
         if settings.codec == CodecPreference::PyroWave {
-            if settings.hdr {
+            if settings.video_range.is_hdr() {
                 return Err(CoreError::Invalid(
                     "PyroWave requires SDR. Turn off HDR in stream settings.".into(),
                 ));
@@ -1449,7 +1452,7 @@ impl HestiaClient {
             AudioLayout::Surround51 => AudioConfig::Surround51,
             AudioLayout::Surround71 => AudioConfig::Surround71,
         };
-        request.hdr = settings.hdr;
+        request.hdr = settings.video_range.is_hdr();
         request.virtual_display = settings.virtual_display && server_info.virtual_display_capable;
         if settings.scale_factor != 100 {
             request.scale_factor = Some(settings.scale_factor);
@@ -1504,7 +1507,7 @@ impl HestiaClient {
         // accepts and explain, instead of sending something it will refuse.
         check_prepare_limits(&caps.limits, settings)?;
         let features = &caps.features;
-        let hdr = settings.hdr && features.hdr_mode_control;
+        let hdr = settings.video_range.is_hdr() && features.hdr_mode_control;
         let request = SessionPrepareRequest {
             client: ClientDescription {
                 name: "Hestia RS".into(),
