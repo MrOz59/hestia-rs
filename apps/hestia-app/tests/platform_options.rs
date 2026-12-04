@@ -267,6 +267,43 @@ fn settings_follow_the_decoder_and_platform() {
 }
 
 #[test]
+fn hdr_switches_share_one_selection_and_leave_audio_independent() {
+    use slint::platform::PointerEventButton;
+    use std::time::Duration;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_starting(false);
+    ui.set_is_android(true);
+    ui.set_screen(3);
+    ui.show().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1180.0, 3200.0));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
+    slint::platform::update_timers_and_animations();
+    ui.set_cfg_audio(1);
+
+    let control = |label| ElementHandle::find_by_accessible_label(&ui, label).next().unwrap();
+    let check = |range| {
+        assert_eq!(ui.get_cfg_video_range(), range);
+        assert_eq!(control("HDR").accessible_checked(), Some(range == 1));
+        assert_eq!(control("HDR10+").accessible_checked(), Some(range == 2));
+        assert_eq!(ui.get_cfg_audio(), 1);
+    };
+    check(0);
+    for (switch, range) in [
+        ("HDR", 1),
+        ("HDR10+", 2),
+        ("HDR", 1),
+        ("HDR", 0),
+        ("HDR10+", 2),
+        ("HDR10+", 0),
+    ] {
+        control(switch).mock_single_click(PointerEventButton::Left);
+        check(range);
+    }
+}
+
+#[test]
 fn appearance_previews_and_only_persists_on_save() {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
     use std::{cell::Cell, rc::Rc, time::Duration};

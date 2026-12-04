@@ -1437,7 +1437,8 @@ export component SettingsPage inherits Page {
     in-out property <float> metered-bitrate-mbps;
     in-out property <int> codec;
     in-out property <int> audio;
-    in-out property <bool> hdr;
+    // 0 SDR, 1 HDR, 2 HDR10+
+    in-out property <int> video-range;
     in-out property <bool> virtual-display;
     in-out property <bool> host-audio;
     in-out property <bool> gamescope;
@@ -1516,6 +1517,7 @@ export component SettingsPage inherits Page {
     property <int> launch-row: 37;
     property <int> preview-row: 38;
     property <int> statistics-row: 40;
+    property <int> hdr10plus-row: 41;
     property <string> custom-text;
     property <string> profile-text;
     private property <float> minimum-bitrate: 0.5;
@@ -1524,8 +1526,8 @@ export component SettingsPage inherits Page {
 
     // Focus: the header's Back (-2) and Save (-3), then the rows in page
     // order: Theme (36), loading screen (37, 38), 0…3, Frame pacing (35), 4,
-    // Metered bitrate (24), 5…7, Direct video (19), 8, Allow tearing (34),
-    // Video through losses (28), 9…18,
+    // Metered bitrate (24), Codec (5), HDR (6), HDR10+ (41), Speakers (15),
+    // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28), 9…14, 16…18,
     // saved profiles (100…), keyboard shortcuts (25…27), Report (20),
     // Statistics overlay (40), 21…23, then Debug (31…33) once unlocked.
     property <int> nav: -1;
@@ -1591,7 +1593,7 @@ export component SettingsPage inherits Page {
     }
     pure function valid(i: int) -> bool {
         return (i != 8 || root.mediacodec || root.gpu-conversion) && (i != 10 || root.android)
-            && (i != 18 || root.host-name != "");
+            && i != 15 && (i != 18 || root.host-name != "");
     }
     pure function step(from: int, dir: int) -> int {
         if (from == root.theme-row) { return dir > 0 ? root.launch-row : root.theme-row; }
@@ -1602,6 +1604,10 @@ export component SettingsPage inherits Page {
         if (root.android && ((from == 3 && dir > 0) || (from == 4 && dir < 0))) { return 35; }
         if (from == 24) { return dir > 0 ? 5 : 4; }
         if (root.android && ((from == 4 && dir > 0) || (from == 5 && dir < 0))) { return 24; }
+        if (from == 6 && dir > 0) { return root.android ? root.hdr10plus-row : 15; }
+        if (from == root.hdr10plus-row) { return dir > 0 ? 15 : 6; }
+        if (from == 15) { return dir > 0 ? 7 : root.android ? root.hdr10plus-row : 6; }
+        if (from == 7 && dir < 0) { return 15; }
         if (from == 19) { return dir > 0 ? 8 : 7; }
         // 28 closes the Decoding group, after 8 when that row is shown and
         // after 34 on the desktop.
@@ -1941,16 +1947,43 @@ export component SettingsPage inherits Page {
                                 root.sheet = 5;
                             }
                         }
+                    }
+
+                    Group {
+                        title: "High Definition Media";
                         SwitchRow {
                             label: "HDR";
-                            hint: "Needs HDR on the host (Hermes-KMS) and on this display";
-                            checked <=> root.hdr;
+                            hint: root.android ? "Standard HDR. Turn both video modes off for SDR." : "Standard HDR. Turn off for SDR.";
+                            checked: root.video-range == 1 || (!root.android && root.video-range == 2);
+                            controlled: true;
                             want-focus: root.at(6);
+                            nav(k) => { return root.move(6, k); }
+                            entered => { root.nav = 6; }
+                            toggled(on) => { root.video-range = on ? 1 : 0; }
+                        }
+                        if root.android: SwitchRow {
+                            label: "HDR10+";
+                            hint: "Dynamic HDR on compatible devices and hosts. Falls back to HDR or SDR.";
+                            checked: root.video-range == 2;
+                            controlled: true;
+                            want-focus: root.at(root.hdr10plus-row);
+                            nav(k) => { return root.move(root.hdr10plus-row, k); }
+                            entered => { root.nav = root.hdr10plus-row; }
+                            toggled(on) => { root.video-range = on ? 2 : 0; }
+                        }
+                        ChoiceRow {
+                            label: "Speakers";
+                            options: root.speaker-names;
+                            index <=> root.audio;
+                            want-focus: root.at(15);
                             nav(k) => {
-                                return root.move(6, k);
+                                return root.move(15, k);
                             }
                             entered => {
-                                root.nav = 6;
+                                root.nav = 15;
+                            }
+                            open => {
+                                root.sheet = 15;
                             }
                         }
                     }
@@ -2110,22 +2143,7 @@ export component SettingsPage inherits Page {
                     }
 
                     Group {
-                        title: "Audio and host";
-                        ChoiceRow {
-                            label: "Speakers";
-                            options: root.speaker-names;
-                            index <=> root.audio;
-                            want-focus: root.at(15);
-                            nav(k) => {
-                                return root.move(15, k);
-                            }
-                            entered => {
-                                root.nav = 15;
-                            }
-                            open => {
-                                root.sheet = 15;
-                            }
-                        }
+                        title: "Host options";
                         SwitchRow {
                             label: "Play audio on the host";
                             checked <=> root.host-audio;

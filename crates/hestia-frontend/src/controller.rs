@@ -940,7 +940,8 @@ impl Controller {
                     info!("launching with stream profile “{name}”");
                     report::lock(&session_report).field("Settings", "profile", name);
                 }
-                if settings.hdr {
+                report::lock(&session_report).field("Launch", "requested video range", settings.video_range.label());
+                if settings.video_range.is_hdr() {
                     let controller = c.clone();
                     c.ui(move |ui| {
                         if controller.launch_current(seq) && ui.screen() == Screen::Launching {

@@ -492,7 +492,7 @@ impl View for SlintView<'_> {
         w.set_cfg_metered_bitrate(form.metered_bitrate_mbps);
         w.set_cfg_codec(form.codec);
         w.set_cfg_audio(form.audio);
-        w.set_cfg_hdr(form.hdr);
+        w.set_cfg_video_range(form.video_range);
         w.set_cfg_virtual_display(form.virtual_display);
         w.set_cfg_host_audio(form.host_audio);
         w.set_cfg_gamescope(form.gamescope);
@@ -525,7 +525,7 @@ impl View for SlintView<'_> {
             metered_bitrate_mbps: w.get_cfg_metered_bitrate(),
             codec: w.get_cfg_codec(),
             audio: w.get_cfg_audio(),
-            hdr: w.get_cfg_hdr(),
+            video_range: w.get_cfg_video_range(),
             virtual_display: w.get_cfg_virtual_display(),
             host_audio: w.get_cfg_host_audio(),
             gamescope: w.get_cfg_gamescope(),

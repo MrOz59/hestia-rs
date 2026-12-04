@@ -66,14 +66,17 @@ repeated failures space the requests out instead of flooding the host.
 stream starts and tells the host which formats it can take. For SDR,
 turning off **Hardware decoding** selects the OpenH264 fallback.
 
-### HDR10 on Android
+### High Definition Media on Android
 
-Turn on **HDR** to stream from an HDR-capable host to an HDR10 display.
-Hestia RS checks for a hardware HEVC or AV1 HDR10 decoder at the requested
-resolution and frame rate. It selects direct playback for that session and
-offers compatible ten-bit formats first. The decoder reads the stream's
-colour information. If the client cannot present HDR10, the launch requests
-SDR with the usual playback settings and records the reason in the report.
+In **Settings → High Definition Media**, choose **HDR** for standard HDR10 or
+**HDR10+** for dynamic HDR metadata. Enabling either switch turns off the
+other. Turn both off for SDR. The **Speakers** choice applies independently.
+
+Hestia RS checks for a hardware HDR decoder at the requested resolution and
+frame rate and selects direct playback for the session. HDR10+ also needs
+a compatible display and decoder, support on the host, and a shared
+HEVC Main 10 mode. Playback can fall back to HDR10 or SDR. The stream
+report records the selected mode and any HDR10+ metadata received.
 
 ### VA-API (Linux)
 

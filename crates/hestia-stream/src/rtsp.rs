@@ -472,8 +472,12 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
         None,
     )?;
     let host_sdp = HostSdp::new(String::from_utf8_lossy(&describe.body).into_owned());
-    let video_format = host_sdp
-        .negotiate_video(&cfg.formats, cfg.server_codec_modes)
+    let hdr10plus_format = cfg
+        .hevc_hdr10plus
+        .then(|| host_sdp.negotiate_hdr10plus(&cfg.formats, cfg.server_codec_modes))
+        .flatten();
+    let video_format = hdr10plus_format
+        .or_else(|| host_sdp.negotiate_video(&cfg.formats, cfg.server_codec_modes))
         .ok_or(RtspError::NoCommonVideoFormat)?;
     let (normal_audio, high_audio) = host_sdp.opus_configs(cfg.audio_channels);
     let high_quality_audio = cfg.bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
@@ -535,11 +539,7 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(0),
         video_format,
-        hevc_hdr10plus: cfg.hevc_hdr10plus
-            && host_sdp.supports_hevc_hdr10plus()
-            && video_format.codec == crate::sink::VideoCodec::Hevc
-            && video_format.ten_bit
-            && !video_format.yuv444,
+        hevc_hdr10plus: hdr10plus_format.is_some(),
         audio_format,
         audio_packet_duration_ms: 5,
         encryption_enabled: encryption,

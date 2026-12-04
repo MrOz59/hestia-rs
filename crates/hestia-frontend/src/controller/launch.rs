@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hestia_core::StreamSettings;
 use hestia_core::stream::video::FIRST_DATA_TIMEOUT;
+use hestia_core::{StreamSettings, VideoRange};
 use hestia_media::{AudioFormat, AudioSink, VideoFormat};
 
 const MINIMUM_DISPLAY: Duration = Duration::from_secs(2);
@@ -27,9 +27,10 @@ pub(super) enum LaunchStatus {
 
 impl Launch {
     pub fn apply_hdr_limit(&mut self, settings: &mut StreamSettings, formats: &[VideoFormat], host_modes: u32) {
-        self.hdr_fallback = settings.hdr && !hestia_core::stream::sdp::can_negotiate_hdr(formats, host_modes);
+        self.hdr_fallback =
+            settings.video_range.is_hdr() && !hestia_core::stream::sdp::can_negotiate_hdr(formats, host_modes);
         if self.hdr_fallback {
-            settings.hdr = false;
+            settings.video_range = VideoRange::Sdr;
         }
     }
 
@@ -115,7 +116,7 @@ mod tests {
         };
         let hdr = VideoFormat { ten_bit: true, ..SDR };
         let mut settings = StreamSettings {
-            hdr: true,
+            video_range: VideoRange::Hdr,
             ..Default::default()
         };
         let mut launch = Launch {
@@ -125,15 +126,15 @@ mod tests {
         };
 
         launch.apply_hdr_limit(&mut settings, &[SDR, hdr], SCM_HEVC_MAIN10);
-        assert!(settings.hdr);
+        assert_eq!(settings.video_range, VideoRange::Hdr);
         assert!(!launch.hdr_fallback);
 
         launch.apply_hdr_limit(&mut settings, &[SDR, hdr], SCM_AV1_MAIN10);
-        assert!(!settings.hdr);
+        assert_eq!(settings.video_range, VideoRange::Sdr);
         assert!(launch.hdr_fallback);
 
         launch.apply_hdr_limit(&mut settings, &[SDR], SCM_HEVC_MAIN10);
-        assert!(!settings.hdr);
+        assert_eq!(settings.video_range, VideoRange::Sdr);
         assert!(!launch.hdr_fallback);
     }
 }
