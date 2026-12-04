@@ -272,7 +272,7 @@ public final class HestiaHelper {
         }
     }
 
-    /** Direct playback queries for the current media route at 48 kHz. */
+    /** Direct playback capabilities for media at 48 kHz. */
     public static String compressedAudioSummary(Activity activity) {
         if (Build.VERSION.SDK_INT < 29) {
             return "Direct audio capability queries require Android 10 or newer.";
@@ -298,6 +298,8 @@ public final class HestiaHelper {
                     out.append("Media route: unavailable\n");
                 }
             }
+        } else {
+            out.append("Android checks all available outputs on this version.\n");
         }
         int surround = AudioFormat.CHANNEL_OUT_5POINT1;
         out.append("AC-3 5.1: ").append(directAudioMode(attributes, AudioFormat.ENCODING_AC3, surround)).append('\n');
