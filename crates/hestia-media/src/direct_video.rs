@@ -133,6 +133,10 @@ impl Measurement {
         self.stats.direct_video.output(self.id, now);
     }
 
+    pub(crate) fn report_output_transfer(&self, transfer: Option<i32>) {
+        self.stats.direct_video.report_output_transfer(self.id, transfer);
+    }
+
     /// `target_ns` is the system time the picture is released for, 0 for none.
     pub(crate) fn expect_callback(&self, pts: i64, target_ns: i64) {
         self.stats
