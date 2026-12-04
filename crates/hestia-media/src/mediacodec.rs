@@ -91,6 +91,34 @@ enum DirectSurface {
     Replaced,
 }
 
+/// Real-time decoding, no reordering delay (Android 11+ and vendors).
+const LOW_LATENCY: &[(&str, i32)] = &[
+    ("priority", 0),
+    ("operating-rate", i16::MAX as i32),
+    ("low-latency", 1),
+    ("vendor.qti-ext-dec-low-latency.enable", 1),
+    ("vendor.qti-ext-dec-picture-order.enable", 1),
+    ("vendor.rtc-ext-dec-low-latency.enable", 1),
+    ("vendor.low-latency.enable", 1),
+    (
+        "vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req",
+        1,
+    ),
+];
+
+/// Affected Realtek Codec2 decoders can stop returning surface buffers with
+/// Android's standard low-latency key. Use the vendor key for Direct video.
+const REALTEK_DIRECT_LOW_LATENCY: &[(&str, i32)] = &[("vdec-lowlatency", 1)];
+
+/// The low-latency keys for a decoder component and output.
+fn low_latency_keys(component: Option<&str>, output: Output) -> &'static [(&'static str, i32)] {
+    if output == Output::Direct && component.is_some_and(|name| name.starts_with("c2.realtek.")) {
+        REALTEK_DIRECT_LOW_LATENCY
+    } else {
+        LOW_LATENCY
+    }
+}
+
 fn mime(codec: VideoCodec) -> Option<&'static str> {
     match codec {
         VideoCodec::H264 => Some("video/avc"),
@@ -306,6 +334,10 @@ impl MediaCodecDecoder {
             }
             None => None,
         };
+        let latency = low_latency_keys(component, output);
+        if latency == REALTEK_DIRECT_LOW_LATENCY {
+            info!("MediaCodec Realtek decoder on direct video: asking for vdec-lowlatency only");
+        }
         let media = |color: Option<i32>| {
             let mut media = Self::media_format(mime, w, h, fps);
             if format.ten_bit {
@@ -319,6 +351,9 @@ impl MediaCodecDecoder {
             }
             if let Some(color) = color {
                 media.set_i32("color-format", color);
+            }
+            for &(key, value) in latency {
+                media.set_i32(key, value);
             }
             media
         };
@@ -385,19 +420,6 @@ impl MediaCodecDecoder {
         media.set_i32("height", h);
         media.set_i32("max-input-size", (w * h).max(1 << 20));
         media.set_i32("frame-rate", fps.max(1) as i32);
-        // Real-time decoding, no reordering delay (Android 11+ and vendors).
-        media.set_i32("priority", 0);
-        media.set_i32("operating-rate", i32::from(i16::MAX));
-        media.set_i32("low-latency", 1);
-        for key in [
-            "vendor.qti-ext-dec-low-latency.enable",
-            "vendor.qti-ext-dec-picture-order.enable",
-            "vendor.rtc-ext-dec-low-latency.enable",
-            "vendor.low-latency.enable",
-            "vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req",
-        ] {
-            media.set_i32(key, 1);
-        }
         media
     }
 
@@ -1238,6 +1260,30 @@ impl BufferLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realtek_direct_video_avoids_the_low_latency_tunnel() {
+        // TCL Smart TV Pro (RTD2875P, Android 14), 2026-12-04: with
+        // low-latency on Direct video, c2.realtek.video.hevc.decoder stopped
+        // taking input within a second and only produced bursts after flushes.
+        let keys = low_latency_keys(Some("c2.realtek.video.hevc.decoder"), Output::Direct);
+        assert_eq!(keys, &[("vdec-lowlatency", 1)]);
+        assert!(!keys.iter().any(|(key, _)| *key == "low-latency"));
+    }
+
+    #[test]
+    fn other_decoders_and_outputs_keep_every_low_latency_key() {
+        // The same TV played 8-bit HEVC through GPU output with low-latency.
+        assert_eq!(
+            low_latency_keys(Some("c2.realtek.video.hevc.decoder"), Output::Gpu),
+            LOW_LATENCY
+        );
+        assert_eq!(
+            low_latency_keys(Some("c2.qti.hevc.decoder"), Output::Direct),
+            LOW_LATENCY
+        );
+        assert_eq!(low_latency_keys(None, Output::Direct), LOW_LATENCY);
+    }
 
     fn layout(keys: &[(&str, i32)]) -> Result<BufferLayout, String> {
         BufferLayout::from_format(|key| keys.iter().find(|(k, _)| *k == key).map(|&(_, v)| v), (8, 4))
