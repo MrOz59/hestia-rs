@@ -21,6 +21,7 @@ use crate::presentation::GpuWindow;
 pub(crate) struct StreamVideo {
     pub(crate) decoder: DecoderChoice,
     pub(crate) gpu: Option<Arc<GpuOutput>>,
+    pub(crate) hevc_hdr10plus: bool,
 }
 
 impl StreamVideo {
@@ -64,7 +65,7 @@ impl StreamVideo {
         #[cfg_attr(not(target_os = "android"), allow(unused_variables))] host_modes: u32,
     ) -> Result<Self, String> {
         #[cfg(target_os = "android")]
-        if settings.hdr {
+        if settings.video_range.is_hdr() {
             return select_android_hdr_video(settings, host_modes, |settings| Self::select(settings, window));
         }
         Self::select(settings, window)
@@ -76,7 +77,7 @@ impl StreamVideo {
             .gpu_video
             .then(|| Arc::new(GpuOutput::new(window.status.clone())));
         if settings.codec == hestia_core::CodecPreference::PyroWave {
-            if settings.hdr {
+            if settings.video_range.is_hdr() {
                 return Err("PyroWave requires SDR. Turn off HDR in stream settings.".into());
             }
             let decoder = hestia_media::video_decoder::pyrowave_decoder(
@@ -85,19 +86,32 @@ impl StreamVideo {
                 settings.hardware_decoding,
                 gpu.clone(),
             )?;
-            return Ok(Self { decoder, gpu });
+            return Ok(Self {
+                decoder,
+                gpu,
+                hevc_hdr10plus: false,
+            });
         }
+        #[cfg(target_os = "android")]
+        let mut hevc_hdr10plus = false;
+        #[cfg(not(target_os = "android"))]
+        let hevc_hdr10plus = false;
         #[cfg(target_os = "android")]
         let decoder = select_decoder_for_renderer(
             colorimetry,
             settings.hardware_decoding,
             |colorimetry| {
-                let (candidates, ten_bit) =
-                    crate::platform::stream_video_decoders(settings.width, settings.height, settings.fps, settings.hdr)
-                        .unwrap_or_else(|e| {
-                            log::warn!("could not check Android video decoders: {e}");
-                            Default::default()
-                        });
+                let (candidates, ten_bit, hevc_dynamic_hdr) = crate::platform::stream_video_decoders(
+                    settings.width,
+                    settings.height,
+                    settings.fps,
+                    settings.video_range.is_hdr(),
+                )
+                .unwrap_or_else(|e| {
+                    log::warn!("could not check Android video decoders: {e}");
+                    Default::default()
+                });
+                hevc_hdr10plus = settings.direct_video && hevc_dynamic_hdr;
                 probe_android_decoder(
                     colorimetry,
                     candidates,
@@ -129,7 +143,11 @@ impl StreamVideo {
             },
             gpu.clone(),
         )?;
-        Ok(Self { decoder, gpu })
+        Ok(Self {
+            decoder,
+            gpu,
+            hevc_hdr10plus,
+        })
     }
 }
 
@@ -159,7 +177,7 @@ fn select_android_hdr_video(
     // Keep the requested HDR bit until Launch records the fallback. Probe
     // SDR with the user's normal playback settings.
     let mut sdr = settings.clone();
-    sdr.hdr = false;
+    sdr.video_range = hestia_core::VideoRange::Sdr;
     select(&sdr)
 }
 
@@ -187,7 +205,7 @@ mod tests {
     fn android_hdr_enables_direct_hardware_playback_for_this_launch() {
         for codec in [CodecPreference::H264, CodecPreference::PyroWave, CodecPreference::Av1] {
             let saved = StreamSettings {
-                hdr: true,
+                video_range: hestia_core::VideoRange::Hdr,
                 direct_video: false,
                 hardware_decoding: false,
                 codec,
@@ -200,7 +218,7 @@ mod tests {
                 CodecPreference::Auto
             };
             let video = select_android_hdr_video(&mut effective, u32::MAX, |attempt| {
-                assert!(attempt.hdr && attempt.direct_video && attempt.hardware_decoding);
+                assert!(attempt.video_range.is_hdr() && attempt.direct_video && attempt.hardware_decoding);
                 assert_eq!(attempt.codec, expected_codec);
                 Ok(StreamVideo {
                     decoder: (
@@ -212,11 +230,12 @@ mod tests {
                         }],
                     ),
                     gpu: None,
+                    hevc_hdr10plus: false,
                 })
             })
             .unwrap();
             assert!(video.decoder.1[0].ten_bit);
-            assert!(effective.hdr && effective.direct_video && effective.hardware_decoding);
+            assert!(effective.video_range.is_hdr() && effective.direct_video && effective.hardware_decoding);
             assert_eq!(effective.codec, expected_codec);
             assert!(!saved.direct_video && !saved.hardware_decoding);
             assert_eq!(saved.codec, codec);
@@ -227,7 +246,7 @@ mod tests {
     fn android_without_a_shared_hdr10_mode_reuses_the_saved_sdr_path() {
         use hestia_core::nvhttp::codecs::SCM_AV1_MAIN10;
         let mut settings = StreamSettings {
-            hdr: true,
+            video_range: hestia_core::VideoRange::Hdr,
             direct_video: false,
             hardware_decoding: false,
             codec: CodecPreference::H264,
@@ -236,7 +255,7 @@ mod tests {
         let mut attempts = Vec::new();
         let video = select_android_hdr_video(&mut settings, SCM_AV1_MAIN10, |attempt| {
             attempts.push((
-                attempt.hdr,
+                attempt.video_range.is_hdr(),
                 attempt.codec,
                 attempt.direct_video,
                 attempt.hardware_decoding,
@@ -245,16 +264,17 @@ mod tests {
                 decoder: (
                     Box::new(ProbeDecoder),
                     vec![VideoFormat {
-                        codec: if attempt.hdr {
+                        codec: if attempt.video_range.is_hdr() {
                             VideoCodec::Hevc
                         } else {
                             VideoCodec::H264
                         },
-                        ten_bit: attempt.hdr,
+                        ten_bit: attempt.video_range.is_hdr(),
                         yuv444: false,
                     }],
                 ),
                 gpu: None,
+                hevc_hdr10plus: false,
             })
         })
         .unwrap();
@@ -266,6 +286,6 @@ mod tests {
             ]
         );
         assert!(!video.decoder.1[0].ten_bit);
-        assert!(settings.hdr && !settings.direct_video && !settings.hardware_decoding);
+        assert!(settings.video_range.is_hdr() && !settings.direct_video && !settings.hardware_decoding);
     }
 }

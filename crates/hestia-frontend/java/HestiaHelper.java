@@ -82,6 +82,10 @@ public final class HestiaHelper {
 
     /** Whether the activity's display shows HDR10 (API 24+). */
     public static boolean displaySupportsHdr10(Activity activity) {
+        return displaySupportsHdrType(activity, android.view.Display.HdrCapabilities.HDR_TYPE_HDR10);
+    }
+
+    private static boolean displaySupportsHdrType(Activity activity, int hdrType) {
         if (Build.VERSION.SDK_INT < 24) {
             return false;
         }
@@ -91,9 +95,32 @@ public final class HestiaHelper {
             return false;
         }
         for (int type : caps.getSupportedHdrTypes()) {
-            if (type == android.view.Display.HdrCapabilities.HDR_TYPE_HDR10) {
+            if (type == hdrType) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    /** Check the specific component already selected for this HEVC mode. */
+    public static boolean supportsHevcHdr10Plus(Activity activity, String decoder) {
+        try {
+            if (Build.VERSION.SDK_INT < 29
+                    || !displaySupportsHdrType(activity, android.view.Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS)) {
+                return false;
+            }
+            for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                if (!codec.isEncoder() && codec.getName().equals(decoder)) {
+                    for (MediaCodecInfo.CodecProfileLevel level : codec.getCapabilitiesForType("video/hevc").profileLevels) {
+                        if (level.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // An optional capability check must not affect standard HDR10.
         }
         return false;
     }

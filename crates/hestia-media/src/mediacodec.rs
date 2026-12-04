@@ -806,13 +806,17 @@ impl Running {
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
                     let format = self.codec.output_format();
+                    let transfer = format.i32("color-transfer");
+                    if let Some(measurement) = &self.direct_measurement {
+                        measurement.report_output_transfer(transfer);
+                    }
                     info!(
                         "MediaCodec output: {}x{} colour format {:?}, standard {:?}, transfer {:?} (direct)",
                         format.i32("width").unwrap_or(0),
                         format.i32("height").unwrap_or(0),
                         format.i32("color-format"),
                         format.i32("color-standard"),
-                        format.i32("color-transfer"),
+                        transfer,
                     );
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputBuffersChanged) => {}
