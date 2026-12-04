@@ -117,6 +117,16 @@ references; libva runs the GPU's decoder. 8-bit 4:2:0 H.264, HEVC and AV1.
   device cannot be opened mid-stream, or cros-codecs panics, the stream
   stops with the reason (no switch to software mid-stream).
 
+### MediaCodec Direct video (Android)
+
+For HEVC Main 10 in Direct video, Hestia RS uses the vendor's
+`vdec-lowlatency` option on Realtek Codec2 decoders. Android's standard
+`low-latency` option can leave some TCL TVs waiting for frames.
+
+If this Realtek decoder fails to start or stalls, Hestia RS tries once with
+its low-latency options disabled. Three input timeouts within ten seconds
+also trigger recovery on this path.
+
 ### OpenH264
 
 Each access unit goes through `DecodeFrameNoDelay`, so the picture comes
