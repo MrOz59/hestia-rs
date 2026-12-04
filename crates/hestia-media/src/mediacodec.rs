@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use hestia_stream::sink::VideoCodec;
+use hestia_stream::sink::{HdrMetadataSource, HdrStaticMetadata, VideoCodec};
 use log::{info, warn};
 use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
 use ndk::media::media_codec::{
@@ -49,6 +49,7 @@ const OUTPUT_STALL: Duration = Duration::from_secs(1);
 const BUFFER_FLAG_CODEC_CONFIG: u32 = 2;
 /// How long the decoder waits for the direct video surface at start.
 const DIRECT_SURFACE_WAIT: Duration = Duration::from_millis(1500);
+const HDR_STATIC_INFO_KEY: &str = "hdr-static-info";
 
 /// The system clock MediaCodec renders on (`System.nanoTime`), in ns.
 fn monotonic_ns() -> i64 {
@@ -120,6 +121,7 @@ struct Running {
     direct: Option<(u64, Option<NativeWindow>)>,
     direct_measurement: Option<crate::direct_video::Measurement>,
     pacing: Option<(VsyncClock, ReleaseSchedule)>,
+    hdr_metadata: Option<HdrStaticMetadata>,
 }
 
 // SAFETY: see the type's documentation.
@@ -148,6 +150,7 @@ pub struct MediaCodecDecoder {
     /// 10-bit only with direct video, the one output that hands the decoded
     /// picture to the system compositor as it is.
     ten_bit: Vec<VideoCodec>,
+    hdr_metadata: Option<HdrMetadataSource>,
     running: Option<Running>,
     /// What `configure` was asked for, to restart the codec differently.
     config: Option<(VideoFormat, u32, u32, u32)>,
@@ -198,6 +201,7 @@ impl MediaCodecDecoder {
             colorimetry,
             components,
             ten_bit: Vec::new(),
+            hdr_metadata: None,
             running: None,
             config: None,
             last_output: None,
@@ -364,6 +368,7 @@ impl MediaCodecDecoder {
             direct: direct.map(|(generation, window)| (generation, Some(window))),
             direct_measurement,
             pacing,
+            hdr_metadata: None,
         })
     }
 
@@ -455,6 +460,21 @@ impl MediaCodecDecoder {
 }
 
 impl Running {
+    fn update_hdr_metadata(&mut self, metadata: Option<HdrStaticMetadata>) {
+        if metadata == self.hdr_metadata {
+            return;
+        }
+        self.hdr_metadata = metadata;
+        let Some(metadata) = metadata else { return };
+
+        let mut parameters = MediaFormat::new();
+        parameters.set_buffer(HDR_STATIC_INFO_KEY, &android_hdr_static_info(metadata));
+        match self.codec.set_parameters(parameters) {
+            Ok(()) => info!("MediaCodec accepted host HDR static metadata as a parameter"),
+            Err(error) => warn!("MediaCodec declined host HDR static metadata: {error:?}"),
+        }
+    }
+
     fn flush(&mut self) -> Result<(), String> {
         self.codec
             .flush()
@@ -732,6 +752,12 @@ impl Running {
                         format.i32("color-standard"),
                         format.i32("color-transfer"),
                     );
+                    if let Some(metadata) = self.hdr_metadata {
+                        let info = android_hdr_static_info(metadata);
+                        if format.buffer(HDR_STATIC_INFO_KEY) == Some(info.as_slice()) {
+                            info!("MediaCodec output carries the host HDR static metadata");
+                        }
+                    }
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputBuffersChanged) => {}
                 Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => break,
@@ -941,6 +967,10 @@ impl FrameDecoder for MediaCodecDecoder {
         self.stats = Some(stats);
     }
 
+    fn attach_hdr_metadata(&mut self, source: HdrMetadataSource) {
+        self.hdr_metadata = Some(source);
+    }
+
     fn output_poll_interval(&self) -> Option<Duration> {
         let running = self.running.as_ref()?;
         if running.pending.is_empty() && running.rendered.is_empty() {
@@ -1017,6 +1047,13 @@ impl FrameDecoder for MediaCodecDecoder {
                 Ok(_) => {}
                 Err(e) => return self.observe_output(Err(e), true),
             }
+            if running.output == Output::Direct
+                && self.config.is_some_and(|(format, _, _, _)| format.ten_bit)
+                && let Some(source) = &self.hdr_metadata
+            {
+                let metadata = *source.lock().unwrap_or_else(|p| p.into_inner());
+                running.update_hdr_metadata(metadata);
+            }
         }
         let now = Instant::now();
         if self
@@ -1029,6 +1066,13 @@ impl FrameDecoder for MediaCodecDecoder {
         let result = self.running_decode(frame, out, timing);
         self.observe_output(result, true)
     }
+}
+
+fn android_hdr_static_info(metadata: HdrStaticMetadata) -> [u8; 25] {
+    let mut info = [0; 25];
+    // Android prefixes the CTA Type 1 fields with descriptor ID 0.
+    info[1..].copy_from_slice(&metadata.0);
+    info
 }
 
 impl MediaCodecDecoder {

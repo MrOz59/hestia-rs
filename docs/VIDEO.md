@@ -72,7 +72,10 @@ Turn on **HDR** to stream from an HDR-capable host to an HDR10 display.
 Hestia RS checks for a hardware HEVC or AV1 HDR10 decoder at the requested
 resolution and frame rate. It selects direct playback for that session and
 offers compatible ten-bit formats first. The decoder reads the stream's
-colour information. If the client cannot present HDR10, the launch requests
+colour information. When the host also sends HDR10 mastering metadata on
+the control stream, Hestia passes it to the running Android decoder. Decoder
+support for this update varies. A rejected update leaves playback running.
+If the client cannot present HDR10, the launch requests
 SDR with the usual playback settings and records the reason in the report.
 
 ### VA-API (Linux)
