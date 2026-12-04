@@ -2513,13 +2513,15 @@ export component ToolsPage inherits Page {
     callback refresh;
     callback open-web-ui;
     callback host-report;
+    callback check-hdr(int);
     callback recover-display;
     callback run-command(int);
     callback send-clipboard(string);
     callback fetch-clipboard;
+    property <bool> hdr-check-open;
 
     // Focus: header Back (-2) and Refresh (-3); then the status (9), Open
-    // web UI (0), Diagnostic report (1), Recover display (2), the commands
+    // web UI (0), Diagnostic report (1), HDR check (10), Recover display (2), the commands
     // (100…, or the note 3), the clipboard box (4), Send (5) and Get (6),
     // this device (7) and the diagnostics fields (8).
     property <int> nav: -1;
@@ -2535,14 +2537,14 @@ export component ToolsPage inherits Page {
     }
     property <int> command-count: root.commands.length;
     pure function next(i: int) -> int {
-        return i == 9 ? 0 : i == 0 ? 1 : i == 1 ? 2
+        return i == 9 ? 0 : i == 0 ? 1 : i == 1 ? 10 : i == 10 ? 2
             : i == 2 ? (root.command-count > 0 ? 100 : 3)
             : i >= 100 ? (i - 99 < root.command-count ? i + 1 : 4)
             : i == 3 ? 4 : i == 4 ? 5 : (i == 5 || i == 6) ? 7
             : i == 7 ? (root.diagnostics.length > 0 ? 8 : 7) : i;
     }
     pure function prev(i: int) -> int {
-        return i == 9 ? -3 : i == 0 ? 9 : i == 1 ? 0 : i == 2 ? 1
+        return i == 9 ? -3 : i == 0 ? 9 : i == 1 ? 0 : i == 10 ? 1 : i == 2 ? 10
             : i == 100 ? 2 : i > 100 ? i - 1 : i == 3 ? 2
             : i == 4 ? (root.command-count > 0 ? 99 + root.command-count : 3)
             : (i == 5 || i == 6) ? 4 : i == 7 ? 5 : i == 8 ? 7 : i;
@@ -2766,6 +2768,22 @@ export component ToolsPage inherits Page {
                     Group {
                         title: "Display";
                         ActionRow {
+                            label: "Check HDR compatibility";
+                            hint: "Run a short Desktop stream and open its report";
+                            icon: "monitor";
+                            enabled: !root.busy;
+                            want-focus: root.nav == 10 && !root.hdr-check-open;
+                            nav(k) => {
+                                return root.move(10, k);
+                            }
+                            entered => {
+                                root.nav = 10;
+                            }
+                            clicked => {
+                                root.hdr-check-open = true;
+                            }
+                        }
+                        ActionRow {
                             label: "Recover display";
                             hint: root.loading ? "Checking…" : (root.display-allowed ? root.display-status : "This device may not recover the display.");
                             icon: "monitor";
@@ -2922,6 +2940,20 @@ export component ToolsPage inherits Page {
                     }
                 }
             }
+        }
+    }
+    if root.hdr-check-open: OptionSheet {
+        width: 100%;
+        height: 100%;
+        title: "Check HDR compatibility";
+        options: ["HDR (automatic)", "HDR10", "HDR10+"];
+        current: 0;
+        picked(i) => {
+            root.hdr-check-open = false;
+            root.check-hdr(i);
+        }
+        dismissed => {
+            root.hdr-check-open = false;
         }
     }
 }
