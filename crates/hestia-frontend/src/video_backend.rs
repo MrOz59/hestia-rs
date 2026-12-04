@@ -21,6 +21,7 @@ use crate::presentation::GpuWindow;
 pub(crate) struct StreamVideo {
     pub(crate) decoder: DecoderChoice,
     pub(crate) gpu: Option<Arc<GpuOutput>>,
+    pub(crate) hevc_hdr10plus: bool,
 }
 
 impl StreamVideo {
@@ -85,19 +86,28 @@ impl StreamVideo {
                 settings.hardware_decoding,
                 gpu.clone(),
             )?;
-            return Ok(Self { decoder, gpu });
+            return Ok(Self {
+                decoder,
+                gpu,
+                hevc_hdr10plus: false,
+            });
         }
+        #[cfg(target_os = "android")]
+        let mut hevc_hdr10plus = false;
+        #[cfg(not(target_os = "android"))]
+        let hevc_hdr10plus = false;
         #[cfg(target_os = "android")]
         let decoder = select_decoder_for_renderer(
             colorimetry,
             settings.hardware_decoding,
             |colorimetry| {
-                let (candidates, ten_bit) =
+                let (candidates, ten_bit, hevc_dynamic_hdr) =
                     crate::platform::stream_video_decoders(settings.width, settings.height, settings.fps, settings.hdr)
                         .unwrap_or_else(|e| {
                             log::warn!("could not check Android video decoders: {e}");
                             Default::default()
                         });
+                hevc_hdr10plus = settings.direct_video && hevc_dynamic_hdr;
                 probe_android_decoder(
                     colorimetry,
                     candidates,
@@ -129,7 +139,11 @@ impl StreamVideo {
             },
             gpu.clone(),
         )?;
-        Ok(Self { decoder, gpu })
+        Ok(Self {
+            decoder,
+            gpu,
+            hevc_hdr10plus,
+        })
     }
 }
 
@@ -212,6 +226,7 @@ mod tests {
                         }],
                     ),
                     gpu: None,
+                    hevc_hdr10plus: false,
                 })
             })
             .unwrap();
@@ -255,6 +270,7 @@ mod tests {
                     }],
                 ),
                 gpu: None,
+                hevc_hdr10plus: false,
             })
         })
         .unwrap();

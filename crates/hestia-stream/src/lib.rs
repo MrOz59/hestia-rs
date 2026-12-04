@@ -58,6 +58,8 @@ pub struct StreamConfig {
     pub packet_size: u32,
     /// Formats the decoder handles, best first.
     pub video_formats: Vec<VideoFormat>,
+    /// The selected HEVC decoder and target display support in-band HDR10+.
+    pub hevc_hdr10plus: bool,
     pub audio_channels: u8,
     pub audio_channel_mask: u32,
     /// `rikey` / `rikeyid` from `/launch`.
@@ -114,6 +116,8 @@ pub enum StreamEvent {
         high: u16,
     },
     HdrMode(bool),
+    /// A received HEVC picture contains registered HDR10+ dynamic metadata.
+    Hdr10PlusMetadata,
     Terminated {
         reason: String,
         graceful: bool,

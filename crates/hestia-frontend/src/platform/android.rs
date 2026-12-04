@@ -64,21 +64,22 @@ type VideoDecoders = Vec<(VideoCodec, String)>;
 
 /// SDR candidates in Auto order, checked for the requested size and frame rate.
 pub fn video_decoders(width: u32, height: u32, fps: u32) -> Result<VideoDecoders, String> {
-    stream_video_decoders(width, height, fps, false).map(|(decoders, _)| decoders)
+    stream_video_decoders(width, height, fps, false).map(|(decoders, _, _)| decoders)
 }
 
 /// Prefer an HDR10 decoder for each codec when the stream and display support HDR10.
-/// Return the chosen components and the codecs those components can show in HDR10.
+/// Return the chosen components, their HDR10 codecs, and whether the chosen HEVC component supports HDR10+.
 pub(crate) fn stream_video_decoders(
     width: u32,
     height: u32,
     fps: u32,
     hdr: bool,
-) -> Result<(VideoDecoders, Vec<VideoCodec>), String> {
+) -> Result<(VideoDecoders, Vec<VideoCodec>, bool), String> {
     use jni::objects::{JString, JValue};
 
     let mut decoders = Vec::new();
     let mut ten_bit = Vec::new();
+    let mut hevc_hdr10plus = false;
     with_helper(|env, activity, helper| {
         let hdr10 = hdr
             && env
@@ -112,10 +113,20 @@ pub(crate) fn stream_video_decoders(
                     )?
                     .l()?;
                 if !name.is_null() {
-                    let name = env.get_string(&JString::from(name))?.into();
-                    decoders.push((codec, name));
+                    let name = JString::from(name);
+                    decoders.push((codec, env.get_string(&name)?.into()));
                     if require_hdr10 {
                         ten_bit.push(codec);
+                        if codec == VideoCodec::Hevc {
+                            hevc_hdr10plus = env
+                                .call_static_method(
+                                    helper,
+                                    "supportsHevcHdr10Plus",
+                                    "(Landroid/app/Activity;Ljava/lang/String;)Z",
+                                    &[JValue::Object(activity), JValue::Object(&name)],
+                                )?
+                                .z()?;
+                        }
                     }
                     break;
                 }
@@ -123,7 +134,7 @@ pub(crate) fn stream_video_decoders(
         }
         Ok(())
     })?;
-    Ok((decoders, ten_bit))
+    Ok((decoders, ten_bit, hevc_hdr10plus))
 }
 
 /// Loads HestiaHelper from the dex built by build.rs (embedded here) and

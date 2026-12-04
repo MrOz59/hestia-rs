@@ -940,6 +940,14 @@ impl Controller {
                     info!("launching with stream profile “{name}”");
                     report::lock(&session_report).field("Settings", "profile", name);
                 }
+                if settings.hdr {
+                    let controller = c.clone();
+                    c.ui(move |ui| {
+                        if controller.launch_current(seq) && ui.screen() == Screen::Launching {
+                            ui.set_session_lines(lines(&["Checking HDR support on this device and host…"]));
+                        }
+                    });
+                }
                 let launched = core
                     .launch_with_video(&id, app_id, &device, |info| {
                         use crate::video_backend::StreamVideo;

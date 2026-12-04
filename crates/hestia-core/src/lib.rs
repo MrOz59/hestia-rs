@@ -583,6 +583,7 @@ impl LaunchedSession {
                 StreamConfig::LAN_PACKET_SIZE
             },
             video_formats,
+            hevc_hdr10plus: false,
             audio_channels: self.request.audio.channel_count() as u8,
             audio_channel_mask: self.request.audio.channel_mask(),
             remote_input_key: self.request.remote_input_key,
@@ -1619,6 +1620,9 @@ pub fn add_stream_config_to_report(c: &hestia_stream::StreamConfig, decoder: &st
 /// Adds what the RTSP handshake settled on to a report.
 fn add_negotiated_to_report(n: &hestia_stream::rtsp::Negotiated, r: &mut report::StreamReport) {
     r.field("Negotiated", "video", format!("{:?}", n.video_format));
+    if n.hevc_hdr10plus {
+        r.field("Negotiated", "HDR10+", "requested");
+    }
     r.field(
         "Negotiated",
         "audio",

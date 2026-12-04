@@ -63,6 +63,10 @@ impl HostSdp {
         self.raw.contains("sprop-parameter-sets=AAAAAU")
     }
 
+    pub(crate) fn supports_hevc_hdr10plus(&self) -> bool {
+        self.raw.lines().any(|line| line.trim_end() == HEVC_HDR10PLUS_ATTRIBUTE)
+    }
+
     pub fn supports_av1(&self) -> bool {
         self.raw.contains("AV1/90000")
     }
@@ -203,6 +207,7 @@ pub struct AnnounceParams {
     pub packet_size: u32,
     pub bitrate_kbps: u32,
     pub format: VideoFormat,
+    pub hevc_hdr10plus: bool,
     pub audio_channels: u8,
     pub audio_channel_mask: u32,
     pub high_quality_audio: bool,
@@ -218,6 +223,8 @@ pub struct AnnounceParams {
     /// `(colorSpace << 1) | colorRange`; 0 = Rec. 601 limited range.
     pub encoder_csc_mode: u32,
 }
+
+const HEVC_HDR10PLUS_ATTRIBUTE: &str = "a=x-hermes-video[0].hdr10plus:1";
 
 /// Builds the ANNOUNCE body. Attribute names and order follow common-c.
 pub fn build_announce(p: &AnnounceParams) -> String {
@@ -310,6 +317,9 @@ pub fn build_announce(p: &AnnounceParams) -> String {
         }
     }
     a("x-nv-video[0].dynamicRangeMode", u8::from(p.format.ten_bit).to_string());
+    if p.hevc_hdr10plus && p.format.codec == VideoCodec::Hevc && p.format.ten_bit && !p.format.yuv444 {
+        a("x-hermes-video[0].hdr10plus", "1".into());
+    }
     // Without reference frame invalidation, keep a single reference frame so
     // a lost frame only costs us until the next IDR.
     a("x-nv-video[0].maxNumReferenceFrames", "1".into());
@@ -455,6 +465,7 @@ a=fmtp:97 surround-params=88001234567\n";
                 ten_bit: false,
                 yuv444: false,
             },
+            hevc_hdr10plus: false,
             audio_channels: 2,
             audio_channel_mask: 3,
             high_quality_audio: false,
@@ -469,6 +480,20 @@ a=fmtp:97 surround-params=88001234567\n";
             encoder_csc_mode: 0,
         };
         let sdp = build_announce(&p);
+        assert!(!sdp.contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        let mut hdr10plus = p.clone();
+        hdr10plus.hevc_hdr10plus = true;
+        assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        hdr10plus.format.codec = VideoCodec::Hevc;
+        assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        hdr10plus.format.ten_bit = true;
+        let sdp_hdr10plus = build_announce(&hdr10plus);
+        assert!(HostSdp::new(sdp_hdr10plus).supports_hevc_hdr10plus());
+        hdr10plus.format.yuv444 = true;
+        assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        hdr10plus.format.codec = VideoCodec::Av1;
+        hdr10plus.format.yuv444 = false;
+        assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));
         let mut high_bitrate = p;
         high_bitrate.bitrate_kbps = 3_000_000;
         let ffmpeg = build_announce(&high_bitrate);
