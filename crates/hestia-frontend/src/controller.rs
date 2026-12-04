@@ -940,34 +940,31 @@ impl Controller {
                     info!("launching with stream profile “{name}”");
                     report::lock(&session_report).field("Settings", "profile", name);
                 }
-                let decoder = crate::video_backend::StreamVideo::for_launch(&mut settings, &c.gpu_window);
-                let launched = decoder.and_then(|decoder| {
-                    if !c.launch_current(seq) {
-                        return Err("cancelled".into());
-                    }
-                    // Prepare and negotiate the same dynamic range. A decoder
-                    // that only offers SDR must not trigger an HDR display.
-                    launch.apply_decoder_hdr_limit(&mut settings, &decoder.decoder.1);
-                    if launch.hdr_fallback {
-                        report::lock(&session_report).field("Launch", "HDR fallback", launch::HDR_FALLBACK_NOTICE);
-                    }
-                    let host_modes = c
-                        .state()
-                        .snapshots
-                        .get(&id)
-                        .and_then(|s| s.info.as_ref())
-                        .map(|info| info.codec_mode_support)
-                        .filter(|&m| m != 0);
-                    let benchmark = decoder.benchmark(
-                        &settings,
-                        c.gpu_window.clone(),
-                        host_modes,
-                        launch.shown_at + hestia_media::benchmark::BUDGET,
-                    );
-                    core.launch_with(&id, app_id, &device, settings.clone())
-                        .map(|session| (core.stream_host(&session), session, decoder, benchmark))
-                        .map_err(|error| error.to_string())
-                });
+                let launched = core
+                    .launch_with_video(&id, app_id, &device, |info| {
+                        use crate::video_backend::StreamVideo;
+                        use hestia_core::CoreError;
+
+                        let mut effective = settings.clone();
+                        let decoder = StreamVideo::for_launch(&mut effective, &c.gpu_window, info.codec_mode_support)
+                            .map_err(CoreError::Invalid)?;
+                        launch.apply_hdr_limit(&mut effective, &decoder.decoder.1, info.codec_mode_support);
+                        if launch.hdr_fallback {
+                            report::lock(&session_report).field("Launch", "HDR fallback", launch::HDR_FALLBACK_NOTICE);
+                        }
+                        if !c.launch_current(seq) {
+                            return Err(CoreError::Invalid("cancelled".into()));
+                        }
+                        let benchmark = decoder.benchmark(
+                            &effective,
+                            c.gpu_window.clone(),
+                            Some(info.codec_mode_support).filter(|&m| m != 0),
+                            launch.shown_at + hestia_media::benchmark::BUDGET,
+                        );
+                        Ok((effective, (decoder, benchmark)))
+                    })
+                    .map(|(session, (decoder, benchmark))| (core.stream_host(&session), session, decoder, benchmark))
+                    .map_err(|error| error.to_string());
                 if !c.launch_current(seq) {
                     // Release the preparation before another attempt can start.
                     drop(launched);

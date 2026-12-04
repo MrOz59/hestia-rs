@@ -1398,6 +1398,19 @@ impl HestiaClient {
         device: &DeviceInfo,
         settings: StreamSettings,
     ) -> Result<LaunchedSession> {
+        self.launch_with_video(id, app_id, device, |_| Ok((settings, ())))
+            .map(|(session, ())| session)
+    }
+
+    /// Select effective playback settings using the same server information
+    /// as the upcoming prepare, launch or resume request.
+    pub fn launch_with_video<T>(
+        &self,
+        id: &str,
+        app_id: u32,
+        device: &DeviceInfo,
+        select: impl FnOnce(&ServerInfo) -> Result<(StreamSettings, T)>,
+    ) -> Result<(LaunchedSession, T)> {
         let record = self.host(id)?;
         if !record.is_paired() {
             return Err(CoreError::Host(hestia_nvhttp::NvHttpError::NotPaired));
@@ -1413,6 +1426,7 @@ impl HestiaClient {
             ));
         }
 
+        let (settings, video) = select(&server_info)?;
         if settings.codec == CodecPreference::PyroWave {
             if settings.hdr {
                 return Err(CoreError::Invalid(
@@ -1460,15 +1474,18 @@ impl HestiaClient {
         })?;
         info!("session started on {}: {}", record.name, response.session_url);
 
-        Ok(LaunchedSession {
-            host: record,
-            request,
-            response,
-            server_info,
-            prepared,
-            prepare_error,
-            settings,
-        })
+        Ok((
+            LaunchedSession {
+                host: record,
+                request,
+                response,
+                server_info,
+                prepared,
+                prepare_error,
+                settings,
+            },
+            video,
+        ))
     }
 
     fn prepare_hermes_session(

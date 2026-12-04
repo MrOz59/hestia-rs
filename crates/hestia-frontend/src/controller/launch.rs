@@ -9,7 +9,7 @@ use hestia_core::stream::video::FIRST_DATA_TIMEOUT;
 use hestia_media::{AudioFormat, AudioSink, VideoFormat};
 
 const MINIMUM_DISPLAY: Duration = Duration::from_secs(2);
-pub(super) const HDR_FALLBACK_NOTICE: &str = "HDR is unavailable with this decoder. Streaming in SDR.";
+pub(super) const HDR_FALLBACK_NOTICE: &str = "The host and decoder have no compatible HDR codec. Streaming in SDR.";
 
 #[derive(Clone, Copy)]
 pub(super) struct Launch {
@@ -26,8 +26,8 @@ pub(super) enum LaunchStatus {
 }
 
 impl Launch {
-    pub fn apply_decoder_hdr_limit(&mut self, settings: &mut StreamSettings, formats: &[VideoFormat]) {
-        self.hdr_fallback = settings.hdr && !formats.iter().any(|format| format.ten_bit);
+    pub fn apply_hdr_limit(&mut self, settings: &mut StreamSettings, formats: &[VideoFormat], host_modes: u32) {
+        self.hdr_fallback = settings.hdr && !hestia_core::stream::sdp::can_negotiate_hdr(formats, host_modes);
         if self.hdr_fallback {
             settings.hdr = false;
         }
@@ -106,7 +106,8 @@ mod tests {
     }
 
     #[test]
-    fn only_request_hdr_from_the_host_when_the_decoder_offers_ten_bit() {
+    fn only_request_hdr_from_the_host_when_both_offer_the_same_ten_bit_mode() {
+        use hestia_core::nvhttp::codecs::{SCM_AV1_MAIN10, SCM_HEVC_MAIN10};
         const SDR: VideoFormat = VideoFormat {
             codec: hestia_media::VideoCodec::Hevc,
             ten_bit: false,
@@ -123,15 +124,15 @@ mod tests {
             hdr_fallback: false,
         };
 
-        launch.apply_decoder_hdr_limit(&mut settings, &[SDR, hdr]);
+        launch.apply_hdr_limit(&mut settings, &[SDR, hdr], SCM_HEVC_MAIN10);
         assert!(settings.hdr);
         assert!(!launch.hdr_fallback);
 
-        launch.apply_decoder_hdr_limit(&mut settings, &[SDR]);
+        launch.apply_hdr_limit(&mut settings, &[SDR, hdr], SCM_AV1_MAIN10);
         assert!(!settings.hdr);
         assert!(launch.hdr_fallback);
 
-        launch.apply_decoder_hdr_limit(&mut settings, &[SDR]);
+        launch.apply_hdr_limit(&mut settings, &[SDR], SCM_HEVC_MAIN10);
         assert!(!settings.hdr);
         assert!(!launch.hdr_fallback);
     }

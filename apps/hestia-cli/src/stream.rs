@@ -136,7 +136,17 @@ pub fn run(client: &HestiaClient, host_id: &str, opts: Options) -> Result<()> {
         VideoMode::Count => (all_formats(), Box::new(NullVideoSink::default())),
     };
 
-    let launched = client.launch_with(host_id, app.id, &DeviceInfo::default(), opts.settings.clone())?;
+    let (launched, ()) = client.launch_with_video(host_id, app.id, &DeviceInfo::default(), |info| {
+        let mut settings = opts.settings.clone();
+        if settings.hdr
+            && settings.codec != hestia_core::CodecPreference::PyroWave
+            && !hestia_core::stream::sdp::can_negotiate_hdr(&formats, info.codec_mode_support)
+        {
+            eprintln!("The host and client have no compatible HDR codec. Streaming in SDR.");
+            settings.hdr = false;
+        }
+        Ok((settings, ()))
+    })?;
     let host = client.stream_host(&launched);
     let mut report = StreamReport::new(format!("{} on {}", app.title, launched.host.name), log_mark);
     report.field("Client", "version", format!("hestia CLI {}", env!("CARGO_PKG_VERSION")));
