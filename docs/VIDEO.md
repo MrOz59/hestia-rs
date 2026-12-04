@@ -114,6 +114,10 @@ Hestia RS uses the vendor's `vdec-lowlatency` option for Realtek Codec2
 decoders in Direct video. With Android's standard `low-latency` option,
 affected TCL TVs can stop producing frames on the playback surface.
 
+If 10-bit Direct video stalls, Hestia RS can reopen the decoder once with
+its low-latency options disabled. Three input timeouts within ten seconds
+also trigger decoder recovery.
+
 ### OpenH264
 
 Each access unit goes through `DecodeFrameNoDelay`, so the picture comes

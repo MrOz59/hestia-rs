@@ -46,6 +46,12 @@ const MAX_PENDING_FRAMES: usize = 32;
 /// Try another output after repeated failures, including mid-stream.
 const FAILURES_BEFORE_FALLBACK: u32 = 3;
 const OUTPUT_STALL: Duration = Duration::from_secs(1);
+/// A decoder that keeps refusing input is stuck even if each flush lets a
+/// few pictures through: those reset `failures`, and each flush clears
+/// `last_output`, so neither check would switch outputs.
+const INPUT_FULL: &str = "decoder input is full after draining output";
+const INPUT_STALLS_BEFORE_FALLBACK: usize = 3;
+const INPUT_STALL_WINDOW: Duration = Duration::from_secs(10);
 const BUFFER_FLAG_CODEC_CONFIG: u32 = 2;
 /// How long the decoder waits for the direct video surface at start.
 const DIRECT_SURFACE_WAIT: Duration = Duration::from_millis(1500);
@@ -186,6 +192,10 @@ pub struct MediaCodecDecoder {
     last_output: Option<Instant>,
     last_input: Option<Instant>,
     failures: u32,
+    /// Bound recovery when Direct is the only output for the negotiated format.
+    restarted_ten_bit: bool,
+    /// Recent times the codec refused input for `INPUT_WAIT`.
+    input_stalls: VecDeque<Instant>,
     /// Nothing left to try: every decode reports this.
     fatal: Option<String>,
     stats: Option<Arc<DecodeStats>>,
@@ -235,6 +245,8 @@ impl MediaCodecDecoder {
             last_output: None,
             last_input: None,
             failures: 0,
+            restarted_ten_bit: false,
+            input_stalls: VecDeque::new(),
             fatal: None,
             stats: None,
             gpu_output,
@@ -334,7 +346,15 @@ impl MediaCodecDecoder {
             }
             None => None,
         };
-        let latency = low_latency_keys(component, output);
+        // The 10-bit restart reopens Direct after the first attempt stalled.
+        // Use the plainest format then: some decoders change their output
+        // path for latency keys, and the plain format costs only latency.
+        let latency = if self.restarted_ten_bit && output == Output::Direct {
+            info!("MediaCodec Direct restart: no low-latency keys");
+            &[]
+        } else {
+            low_latency_keys(component, output)
+        };
         if latency == REALTEK_DIRECT_LOW_LATENCY {
             info!("MediaCodec Realtek decoder on direct video: asking for vdec-lowlatency only");
         }
@@ -429,6 +449,7 @@ impl MediaCodecDecoder {
         self.last_output = None;
         self.last_input = None;
         self.failures = 0;
+        self.input_stalls.clear();
         let mut error = reason.to_owned();
         if let Some((_, component)) = self.components.iter().find(|(codec, _)| *codec == format.codec) {
             for &output in outputs {
@@ -455,17 +476,35 @@ impl MediaCodecDecoder {
                 Err(e) => error = e,
             }
         }
-        let hint = if format.codec == VideoCodec::H264 {
+        let hint = if format.ten_bit {
+            " Try a lower stream resolution or frame rate."
+        } else if format.codec == VideoCodec::H264 {
             ""
         } else {
             " Choose H.264 to try another decoder."
         };
-        let fatal = format!("{:?} decoder failed: {reason} ({error}).{hint}", format.codec);
+        let detail = if error == reason {
+            error
+        } else {
+            format!("{reason} ({error})")
+        };
+        let fatal = format!("{:?} decoder failed: {detail}.{hint}", format.codec);
         self.fatal = Some(fatal.clone());
         Err(fatal)
     }
 
     fn fall_back(&mut self, why: &str) -> Result<(), String> {
+        warn!("MediaCodec output failed: {why}");
+        if self.config.is_some_and(|(format, _, _, _)| format.ten_bit) {
+            if self.restarted_ten_bit {
+                return self.start_output(&[], why);
+            }
+            // All the other outputs are SDR-only. Reopen the codec on the
+            // same Direct surface and let the decode queue request an IDR.
+            self.restarted_ten_bit = true;
+            info!("Restarting MediaCodec Direct output to recover 10-bit video");
+            return self.start_output(&[Output::Direct], why);
+        }
         if self
             .running
             .as_ref()
@@ -482,7 +521,6 @@ impl MediaCodecDecoder {
             Some(Output::Images) => &[Output::Buffers],
             Some(Output::Buffers) | None => &[],
         };
-        warn!("MediaCodec output failed: {why}");
         self.start_output(outputs, why)
     }
 }
@@ -853,6 +891,23 @@ impl Running {
     }
 }
 
+/// Records an input stall; true when enough came close together to give up
+/// on this output.
+fn record_input_stall(stalls: &mut VecDeque<Instant>, now: Instant) -> bool {
+    while stalls
+        .front()
+        .is_some_and(|at| now.duration_since(*at) > INPUT_STALL_WINDOW)
+    {
+        stalls.pop_front();
+    }
+    stalls.push_back(now);
+    if stalls.len() >= INPUT_STALLS_BEFORE_FALLBACK {
+        stalls.clear();
+        return true;
+    }
+    false
+}
+
 fn record_superseded(stats: Option<&DecodeStats>, count: u64) {
     if count != 0
         && let Some(stats) = stats
@@ -925,8 +980,14 @@ impl FrameDecoder for MediaCodecDecoder {
     fn configure(&mut self, format: VideoFormat, width: u32, height: u32, fps: u32) -> Result<(), String> {
         self.config = Some((format, width, height, fps));
         self.fatal = None;
+        self.restarted_ten_bit = false;
         let gpu = self.gpu_output.as_ref().is_some_and(|output| output.available());
-        let outputs: &[_] = match (crate::direct_video::wanted(), gpu) {
+        let direct = crate::direct_video::wanted();
+        if format.ten_bit {
+            let outputs: &[_] = if direct { &[Output::Direct] } else { &[] };
+            return self.start_output(outputs, "could not initialize 10-bit Direct video");
+        }
+        let outputs: &[_] = match (direct, gpu) {
             (true, true) => &[Output::Direct, Output::Gpu, Output::Images, Output::Buffers],
             (true, false) => &[Output::Direct, Output::Images, Output::Buffers],
             (false, true) => &[Output::Gpu, Output::Images, Output::Buffers],
@@ -1085,7 +1146,11 @@ impl MediaCodecDecoder {
             }
             Ok(None) if feeding && self.last_output.is_some_and(|at| at.elapsed() >= OUTPUT_STALL) => {
                 self.fall_back("packets arrive but the decoder produced no pictures for one second")?;
-                return Err("switched video output; waiting for a keyframe".into());
+                return Err("recovering video output; waiting for a keyframe".into());
+            }
+            Err(e) if e == INPUT_FULL && record_input_stall(&mut self.input_stalls, Instant::now()) => {
+                self.fall_back("the decoder refused input three times in ten seconds")?;
+                return Err("recovering video output; waiting for a keyframe".into());
             }
             Err(e) => {
                 self.failures += 1;
@@ -1124,7 +1189,7 @@ impl MediaCodecDecoder {
                     if let Some(stats) = stats {
                         stats.codec_input_timeouts.fetch_add(1, Ordering::Relaxed);
                     }
-                    return Err("decoder input is full after draining output".into());
+                    return Err(INPUT_FULL.into());
                 }
             }
         }
@@ -1260,6 +1325,31 @@ impl BufferLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_input_stalls_switch_outputs() {
+        // TCL Smart TV Pro after a host reboot, 2026-12-04: seven input
+        // timeouts and nine flushes in 28 s, each flush followed by a few
+        // pictures, and the output was never restarted.
+        let start = Instant::now();
+        let mut stalls = VecDeque::new();
+        assert!(!record_input_stall(&mut stalls, start));
+        assert!(!record_input_stall(&mut stalls, start + Duration::from_secs(3)));
+        assert!(record_input_stall(&mut stalls, start + Duration::from_secs(6)));
+        assert!(stalls.is_empty());
+    }
+
+    #[test]
+    fn input_stalls_far_apart_do_not_switch_outputs() {
+        let start = Instant::now();
+        let mut stalls = VecDeque::new();
+        for minute in 0..5 {
+            assert!(!record_input_stall(
+                &mut stalls,
+                start + Duration::from_secs(60 * minute)
+            ));
+        }
+    }
 
     #[test]
     fn realtek_direct_video_avoids_the_low_latency_tunnel() {
