@@ -25,6 +25,7 @@ import android.os.PersistableBundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.text.InputType;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.Surface;
@@ -83,6 +84,26 @@ public final class HestiaHelper {
     /** Whether the activity's display shows HDR10 (API 24+). */
     public static boolean displaySupportsHdr10(Activity activity) {
         return displaySupportsHdrType(activity, android.view.Display.HdrCapabilities.HDR_TYPE_HDR10);
+    }
+
+    /** Display-reported target luminance, for the optional HDR diagnostic. */
+    public static String describeHdrLuminance(Activity activity) {
+        Display display = Build.VERSION.SDK_INT >= 30
+                ? activity.getDisplay() : activity.getWindowManager().getDefaultDisplay();
+        Display.HdrCapabilities capabilities = display == null ? null : display.getHdrCapabilities();
+        if (capabilities == null || capabilities.getSupportedHdrTypes().length == 0) {
+            return "unavailable";
+        }
+        return "peak " + luminance(capabilities.getDesiredMaxLuminance(), false)
+                + ", frame-average max " + luminance(capabilities.getDesiredMaxAverageLuminance(), false)
+                + ", minimum " + luminance(capabilities.getDesiredMinLuminance(), true);
+    }
+
+    private static String luminance(float nits, boolean allowZero) {
+        if (!Float.isFinite(nits) || nits < 0 || (nits == 0 && !allowZero)) {
+            return "unknown";
+        }
+        return nits + " nits";
     }
 
     private static boolean displaySupportsHdrType(Activity activity, int hdrType) {
