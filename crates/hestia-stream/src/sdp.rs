@@ -67,6 +67,12 @@ impl HostSdp {
         self.raw.lines().any(|line| line.trim_end() == HEVC_HDR10PLUS_ATTRIBUTE)
     }
 
+    pub(crate) fn supports_game_hdr_mapping(&self) -> bool {
+        self.raw
+            .lines()
+            .any(|line| line.trim_end() == "a=x-hermes-video[0].gameHdrMapping:1")
+    }
+
     pub fn supports_av1(&self) -> bool {
         self.raw.contains("AV1/90000")
     }
@@ -222,6 +228,7 @@ pub struct AnnounceParams {
     pub bitrate_kbps: u32,
     pub format: VideoFormat,
     pub hevc_hdr10plus: bool,
+    pub hdr_game_peak_nits: Option<u16>,
     pub audio_channels: u8,
     pub audio_channel_mask: u32,
     pub high_quality_audio: bool,
@@ -331,8 +338,12 @@ pub fn build_announce(p: &AnnounceParams) -> String {
         }
     }
     a("x-nv-video[0].dynamicRangeMode", u8::from(p.format.ten_bit).to_string());
-    if p.hevc_hdr10plus && p.format.codec == VideoCodec::Hevc && p.format.ten_bit && !p.format.yuv444 {
-        a("x-hermes-video[0].hdr10plus", "1".into());
+    if p.format.codec == VideoCodec::Hevc && p.format.ten_bit && !p.format.yuv444 {
+        if p.hevc_hdr10plus {
+            a("x-hermes-video[0].hdr10plus", "1".into());
+        } else if let Some(peak) = p.hdr_game_peak_nits {
+            a("x-hermes-video[0].gameHdrPeakNits", peak.to_string());
+        }
     }
     // Without reference frame invalidation, keep a single reference frame so
     // a lost frame only costs us until the next IDR.
@@ -505,6 +516,7 @@ a=fmtp:97 surround-params=88001234567\n";
                 yuv444: false,
             },
             hevc_hdr10plus: false,
+            hdr_game_peak_nits: None,
             audio_channels: 2,
             audio_channel_mask: 3,
             high_quality_audio: false,
@@ -533,6 +545,18 @@ a=fmtp:97 surround-params=88001234567\n";
         hdr10plus.format.codec = VideoCodec::Av1;
         hdr10plus.format.yuv444 = false;
         assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        let mut game_hdr = p.clone();
+        let game_mapping_attribute = "a=x-hermes-video[0].gameHdrPeakNits:400";
+        assert!(!HostSdp::default().supports_game_hdr_mapping());
+        assert!(HostSdp::new("a=x-hermes-video[0].gameHdrMapping:1\r\n").supports_game_hdr_mapping());
+        game_hdr.hdr_game_peak_nits = Some(400);
+        assert!(!build_announce(&game_hdr).contains(game_mapping_attribute));
+        game_hdr.format.codec = VideoCodec::Hevc;
+        game_hdr.format.ten_bit = true;
+        assert!(build_announce(&game_hdr).contains(game_mapping_attribute));
+        game_hdr.hevc_hdr10plus = true;
+        assert!(!build_announce(&game_hdr).contains(game_mapping_attribute));
+
         let mut high_bitrate = p;
         high_bitrate.bitrate_kbps = 3_000_000;
         let ffmpeg = build_announce(&high_bitrate);
