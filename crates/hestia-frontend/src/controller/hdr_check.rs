@@ -26,7 +26,7 @@ impl HdrCheck {
         (settings.video_range, settings.codec) = match self {
             Self::Auto => (VideoRange::Hdr10Plus, CodecPreference::Auto),
             Self::Hdr10 => (VideoRange::Hdr, CodecPreference::Auto),
-            Self::Hdr10Plus => (VideoRange::Hdr10Plus, CodecPreference::Hevc),
+            Self::Hdr10Plus => (VideoRange::Hdr10Plus, CodecPreference::Auto),
         };
     }
 

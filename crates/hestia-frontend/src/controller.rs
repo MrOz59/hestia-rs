@@ -984,8 +984,8 @@ impl Controller {
                             );
                             report.field(
                                 "HDR compatibility",
-                                "device HEVC HDR10+ support",
-                                decoder.hevc_hdr10plus,
+                                "device HDR10+ codecs",
+                                format!("{:?}", decoder.hdr10plus_codecs),
                             );
                             if launch.hdr_fallback {
                                 return Err(CoreError::Invalid(
@@ -993,15 +993,19 @@ impl Controller {
                                 ));
                             }
                             if check == hdr_check::HdrCheck::Hdr10Plus {
-                                use hestia_core::nvhttp::codecs::SCM_HEVC_MAIN10;
-                                if info.codec_mode_support & SCM_HEVC_MAIN10 == 0 {
+                                use hestia_core::nvhttp::codecs::{SCM_AV1_MAIN10, SCM_HEVC_MAIN10};
+                                let supports_hdr10plus = decoder.hdr10plus_codecs.iter().any(|codec| {
+                                    use hestia_media::VideoCodec;
+                                    let required = match codec {
+                                        VideoCodec::Hevc => SCM_HEVC_MAIN10,
+                                        VideoCodec::Av1 => SCM_AV1_MAIN10,
+                                        _ => return false,
+                                    };
+                                    info.codec_mode_support & required != 0
+                                });
+                                if !supports_hdr10plus {
                                     return Err(CoreError::Invalid(
-                                        "The host did not advertise HEVC Main10 for HDR10+.".into(),
-                                    ));
-                                }
-                                if !decoder.hevc_hdr10plus {
-                                    return Err(CoreError::Invalid(
-                                        "The active display and selected HEVC decoder must both support HDR10+.".into(),
+                                        "HDR10+ needs a compatible display, decoder, and host HEVC or AV1 Main 10 codec.".into(),
                                     ));
                                 }
                             }
