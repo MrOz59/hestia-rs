@@ -63,6 +63,16 @@ impl HostSdp {
         self.raw.contains("sprop-parameter-sets=AAAAAU")
     }
 
+    pub(crate) fn supports_hevc_hdr10plus(&self) -> bool {
+        self.raw.lines().any(|line| line.trim_end() == HEVC_HDR10PLUS_ATTRIBUTE)
+    }
+
+    pub(crate) fn supports_hevc_dolby_vision(&self) -> bool {
+        self.raw
+            .lines()
+            .any(|line| line.trim_end() == HEVC_DOLBY_VISION_ATTRIBUTE)
+    }
+
     pub fn supports_av1(&self) -> bool {
         self.raw.contains("AV1/90000")
     }
@@ -137,10 +147,40 @@ impl HostSdp {
         (normal, high)
     }
 
+    /// Pick HEVC Main 10 for an HDR10+ request before trying the ordinary codec preference.
+    pub(crate) fn negotiate_hdr10plus(&self, wanted: &[VideoFormat], server_codec_modes: u32) -> Option<VideoFormat> {
+        let format = VideoFormat {
+            codec: VideoCodec::Hevc,
+            ten_bit: true,
+            yuv444: false,
+        };
+        if self.supports_hevc_hdr10plus() && wanted.contains(&format) {
+            self.negotiate_video(&[format], server_codec_modes)
+        } else {
+            None
+        }
+    }
+
+    /// Dolby Vision 8.1 carries HEVC Main 10 and never selects an 8-bit or 4:4:4 mode.
+    pub(crate) fn negotiate_dolby_vision(
+        &self,
+        wanted: &[VideoFormat],
+        server_codec_modes: u32,
+    ) -> Option<VideoFormat> {
+        let format = VideoFormat {
+            codec: VideoCodec::Hevc,
+            ten_bit: true,
+            yuv444: false,
+        };
+        if self.supports_hevc_dolby_vision() && wanted.contains(&format) {
+            self.negotiate_video(&[format], server_codec_modes)
+        } else {
+            None
+        }
+    }
+
     /// Picks the first offered format supported by the host.
     pub fn negotiate_video(&self, wanted: &[VideoFormat], server_codec_modes: u32) -> Option<VideoFormat> {
-        use hestia_codec_flags::*;
-
         wanted.iter().copied().find(|format| {
             let advertised = match format.codec {
                 VideoCodec::H264 => true, // Legacy GameStream hosts always support baseline H.264.
@@ -152,21 +192,35 @@ impl HostSdp {
                     .filter_map(|line| line.trim().strip_prefix("a=rtpmap:"))
                     .any(|mapping| mapping.split_whitespace().nth(1) == Some("PYROWAVE/90000")),
             };
-            let required_flag = match (format.codec, format.ten_bit, format.yuv444) {
-                (VideoCodec::PyroWave, false, false) => SCM_PYROWAVE,
-                (_, false, false) => return advertised,
-                (VideoCodec::H264, false, true) => SCM_H264_HIGH8_444,
-                (VideoCodec::H264, true, _) | (VideoCodec::PyroWave, _, _) => return false,
-                (VideoCodec::Hevc, true, true) => SCM_HEVC_REXT10_444,
-                (VideoCodec::Hevc, true, false) => SCM_HEVC_MAIN10,
-                (VideoCodec::Hevc, false, true) => SCM_HEVC_REXT8_444,
-                (VideoCodec::Av1, true, true) => SCM_AV1_HIGH10_444,
-                (VideoCodec::Av1, true, false) => SCM_AV1_MAIN10,
-                (VideoCodec::Av1, false, true) => SCM_AV1_HIGH8_444,
-            };
-            advertised && server_codec_modes & required_flag != 0
+            advertised && server_codec_mode_supports(*format, server_codec_modes)
         })
     }
+}
+
+/// Check the server-info flags. RTSP must also advertise the codec itself.
+fn server_codec_mode_supports(format: VideoFormat, server_codec_modes: u32) -> bool {
+    use hestia_codec_flags::*;
+
+    let required_flag = match (format.codec, format.ten_bit, format.yuv444) {
+        (VideoCodec::PyroWave, false, false) => SCM_PYROWAVE,
+        (_, false, false) => return true,
+        (VideoCodec::H264, false, true) => SCM_H264_HIGH8_444,
+        (VideoCodec::H264, true, _) | (VideoCodec::PyroWave, _, _) => return false,
+        (VideoCodec::Hevc, true, true) => SCM_HEVC_REXT10_444,
+        (VideoCodec::Hevc, true, false) => SCM_HEVC_MAIN10,
+        (VideoCodec::Hevc, false, true) => SCM_HEVC_REXT8_444,
+        (VideoCodec::Av1, true, true) => SCM_AV1_HIGH10_444,
+        (VideoCodec::Av1, true, false) => SCM_AV1_MAIN10,
+        (VideoCodec::Av1, false, true) => SCM_AV1_HIGH8_444,
+    };
+    server_codec_modes & required_flag != 0
+}
+
+/// Whether the client and host advertise a common 10-bit video mode.
+pub fn can_negotiate_hdr(formats: &[VideoFormat], server_codec_modes: u32) -> bool {
+    formats
+        .iter()
+        .any(|format| format.ten_bit && server_codec_mode_supports(*format, server_codec_modes))
 }
 
 /// Server codec mode flags, duplicated here to keep this crate standalone.
@@ -191,6 +245,8 @@ pub struct AnnounceParams {
     pub packet_size: u32,
     pub bitrate_kbps: u32,
     pub format: VideoFormat,
+    pub hevc_hdr10plus: bool,
+    pub hevc_dolby_vision: bool,
     pub audio_channels: u8,
     pub audio_channel_mask: u32,
     pub high_quality_audio: bool,
@@ -206,6 +262,9 @@ pub struct AnnounceParams {
     /// `(colorSpace << 1) | colorRange`; 0 = Rec. 601 limited range.
     pub encoder_csc_mode: u32,
 }
+
+const HEVC_DOLBY_VISION_ATTRIBUTE: &str = "a=x-hermes-video[0].dolbyVision81:1";
+const HEVC_HDR10PLUS_ATTRIBUTE: &str = "a=x-hermes-video[0].hdr10plus:1";
 
 /// Builds the ANNOUNCE body. Attribute names and order follow common-c.
 pub fn build_announce(p: &AnnounceParams) -> String {
@@ -298,6 +357,13 @@ pub fn build_announce(p: &AnnounceParams) -> String {
         }
     }
     a("x-nv-video[0].dynamicRangeMode", u8::from(p.format.ten_bit).to_string());
+    if p.format.codec == VideoCodec::Hevc && p.format.ten_bit && !p.format.yuv444 {
+        if p.hevc_dolby_vision {
+            a("x-hermes-video[0].dolbyVision81", "1".into());
+        } else if p.hevc_hdr10plus {
+            a("x-hermes-video[0].hdr10plus", "1".into());
+        }
+    }
     // Without reference frame invalidation, keep a single reference frame so
     // a lost frame only costs us until the next IDR.
     a("x-nv-video[0].maxNumReferenceFrames", "1".into());
@@ -407,6 +473,31 @@ a=fmtp:97 surround-params=88001234567\n";
     }
 
     #[test]
+    fn hdr10plus_prefers_common_hevc_main10_when_the_host_offers_it() {
+        use hestia_codec_flags::{SCM_AV1_MAIN10, SCM_HEVC_MAIN10};
+
+        let base = format!("{HERMES_DESCRIBE}\na=rtpmap:98 AV1/90000\n");
+        let standard_hdr = HostSdp::new(&base);
+        let hdr10plus = HostSdp::new(format!("{base}{HEVC_HDR10PLUS_ATTRIBUTE}\r\n"));
+        let hevc = VideoFormat {
+            codec: VideoCodec::Hevc,
+            ten_bit: true,
+            yuv444: false,
+        };
+        let av1 = VideoFormat {
+            codec: VideoCodec::Av1,
+            ..hevc
+        };
+        let formats = [av1, hevc];
+        let modes = SCM_HEVC_MAIN10 | SCM_AV1_MAIN10;
+        assert_eq!(hdr10plus.negotiate_video(&formats, modes), Some(av1));
+        assert_eq!(hdr10plus.negotiate_hdr10plus(&formats, modes), Some(hevc));
+        assert_eq!(hdr10plus.negotiate_hdr10plus(&formats, SCM_AV1_MAIN10), None);
+        assert_eq!(hdr10plus.negotiate_hdr10plus(&[av1], modes), None);
+        assert_eq!(standard_hdr.negotiate_hdr10plus(&formats, modes), None);
+    }
+
+    #[test]
     fn pyrowave_requires_both_host_advertisements_and_sdr_420() {
         let pyro = VideoFormat {
             codec: VideoCodec::PyroWave,
@@ -443,6 +534,8 @@ a=fmtp:97 surround-params=88001234567\n";
                 ten_bit: false,
                 yuv444: false,
             },
+            hevc_hdr10plus: false,
+            hevc_dolby_vision: false,
             audio_channels: 2,
             audio_channel_mask: 3,
             high_quality_audio: false,
@@ -457,6 +550,20 @@ a=fmtp:97 surround-params=88001234567\n";
             encoder_csc_mode: 0,
         };
         let sdp = build_announce(&p);
+        assert!(!sdp.contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        let mut hdr10plus = p.clone();
+        hdr10plus.hevc_hdr10plus = true;
+        assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        hdr10plus.format.codec = VideoCodec::Hevc;
+        assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        hdr10plus.format.ten_bit = true;
+        let sdp_hdr10plus = build_announce(&hdr10plus);
+        assert!(HostSdp::new(sdp_hdr10plus).supports_hevc_hdr10plus());
+        hdr10plus.format.yuv444 = true;
+        assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));
+        hdr10plus.format.codec = VideoCodec::Av1;
+        hdr10plus.format.yuv444 = false;
+        assert!(!build_announce(&hdr10plus).contains(HEVC_HDR10PLUS_ATTRIBUTE));
         let mut high_bitrate = p;
         high_bitrate.bitrate_kbps = 3_000_000;
         let ffmpeg = build_announce(&high_bitrate);

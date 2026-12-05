@@ -43,6 +43,7 @@ struct State {
     ever_active: bool,
     ever_measured: bool,
     period_ns: u64,
+    output_transfer: Option<i32>,
     pending: VecDeque<Pending>,
     outputs: u64,
     released: u64,
@@ -112,9 +113,22 @@ impl DirectVideoStats {
         let mut s = self.lock();
         s.finish_output(now);
         s.codec = Some(id);
+        s.output_transfer = None;
         s.callbacks = false;
         s.ever_active = true;
         s.period_ns = 1_000_000_000 / u64::from(fps.max(1));
+    }
+
+    pub(crate) fn report_output_transfer(&self, id: usize, transfer: Option<i32>) {
+        let mut s = self.lock();
+        if s.codec == Some(id) {
+            s.output_transfer = transfer.filter(|&value| value != 0);
+        }
+    }
+
+    pub fn reports_pq(&self) -> Option<bool> {
+        // Android MediaFormat.COLOR_TRANSFER_ST2084.
+        self.lock().output_transfer.map(|transfer| transfer == 6)
     }
 
     pub(crate) fn enable_callbacks(&self, id: usize) {
@@ -301,6 +315,9 @@ impl DirectVideoStats {
                 },
             ),
         ];
+        if let Some(transfer) = s.output_transfer {
+            rows.push(("decoder color transfer", transfer.to_string()));
+        }
         if let Some(intervals) = s.visible_release_intervals.summary() {
             rows.push((
                 "visible buffer release intervals (app clock)",

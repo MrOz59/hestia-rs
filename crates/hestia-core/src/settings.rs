@@ -46,6 +46,49 @@ pub enum LaunchMode {
     Gamescope,
 }
 
+/// Mutually exclusive video modes, independent of the audio layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoRange {
+    #[default]
+    Sdr,
+    Hdr,
+    Hdr10Plus,
+    DolbyVision,
+}
+
+impl VideoRange {
+    pub const ALL: [Self; 4] = [Self::Sdr, Self::Hdr, Self::Hdr10Plus, Self::DolbyVision];
+
+    pub fn is_hdr(self) -> bool {
+        self != Self::Sdr
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sdr => "SDR",
+            Self::Hdr => "HDR",
+            Self::Hdr10Plus => "HDR10+",
+            Self::DolbyVision => "Dolby Vision",
+        }
+    }
+}
+
+/// Read the previous boolean HDR setting from existing settings and profiles.
+pub(crate) fn deserialize_video_range<'de, D: serde::Deserializer<'de>>(d: D) -> Result<VideoRange, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedRange {
+        Current(VideoRange),
+        Legacy(bool),
+    }
+    Ok(match SavedRange::deserialize(d)? {
+        SavedRange::Current(range) => range,
+        SavedRange::Legacy(true) => VideoRange::Hdr,
+        SavedRange::Legacy(false) => VideoRange::Sdr,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum AudioLayout {
@@ -187,7 +230,8 @@ pub struct StreamSettings {
     /// Android's request ceiling on metered connections. Zero uses the normal bitrate.
     pub metered_bitrate_kbps: u32,
     pub codec: CodecPreference,
-    pub hdr: bool,
+    #[serde(alias = "hdr", deserialize_with = "deserialize_video_range")]
+    pub video_range: VideoRange,
     pub audio: AudioLayout,
     pub play_audio_on_host: bool,
     /// Apollo/Hermes: stream from a virtual display matching this client.
@@ -254,7 +298,7 @@ impl Default for StreamSettings {
             bitrate_kbps: 20_000,
             metered_bitrate_kbps: 0,
             codec: CodecPreference::Auto,
-            hdr: false,
+            video_range: VideoRange::Sdr,
             audio: AudioLayout::Stereo,
             play_audio_on_host: false,
             virtual_display: true,
@@ -315,7 +359,7 @@ impl StreamSettings {
         r.field("Settings", "bitrate", format!("{} kbps", self.bitrate_kbps));
         r.field("Settings", "codec preference", self.codec.label());
         r.field("Settings", "audio", format!("{:?}", self.audio));
-        r.field("Settings", "HDR", self.hdr);
+        r.field("Settings", "video range", self.video_range.label());
         r.field("Settings", "virtual display", self.virtual_display);
         r.field("Settings", "launch mode", format!("{:?}", self.launch_mode));
         r.field("Settings", "touch", self.touch().label());
@@ -384,6 +428,25 @@ mod tests {
         assert_eq!(partial.bitrate_for_network(true), partial.bitrate_kbps);
         assert!(partial.show_stats_overlay);
         assert!(!partial.show_stream_report);
+    }
+
+    #[test]
+    fn saved_hdr_preferences_migrate_and_preserve_hdr10plus() {
+        use crate::profiles::StreamProfile;
+
+        for (field, expected) in [
+            (r#""hdr":false"#, VideoRange::Sdr),
+            (r#""hdr":true"#, VideoRange::Hdr),
+            (r#""video_range":"hdr10plus""#, VideoRange::Hdr10Plus),
+        ] {
+            let saved = format!("{{{field}}}");
+            let settings: StreamSettings = serde_json::from_str(&saved).unwrap();
+            let profile: StreamProfile = serde_json::from_str(&saved).unwrap();
+            assert_eq!(settings.video_range, expected);
+            assert_eq!(profile.apply(&StreamSettings::default()).video_range, expected);
+            let roundtrip: StreamSettings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(roundtrip, settings);
+        }
     }
 
     #[test]

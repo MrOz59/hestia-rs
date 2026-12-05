@@ -73,7 +73,16 @@ export component SwitchRow inherits RowBase {
     in property <string> label;
     in property <string> hint;
     in-out property <bool> checked;
+    // With a shared selection, the caller updates the checked binding.
+    in property <bool> controlled;
     callback toggled(bool);
+
+    function change-checked(checked: bool) {
+        if (!root.controlled) {
+            root.checked = checked;
+        }
+        root.toggled(checked);
+    }
 
     accessible-role: checkbox;
     accessible-label: root.label;
@@ -81,14 +90,12 @@ export component SwitchRow inherits RowBase {
     accessible-checked: root.checked;
     height: body.preferred-height;
     clicked => {
-        root.checked = !root.checked;
-        root.toggled(root.checked);
+        root.change-checked(!root.checked);
     }
     key(k) => {
         if (k == Key.RightArrow || k == Key.LeftArrow) {
             if ((k == Key.RightArrow) != root.checked) {
-                root.checked = k == Key.RightArrow;
-                root.toggled(root.checked);
+                root.change-checked(k == Key.RightArrow);
             }
             return true;
         }

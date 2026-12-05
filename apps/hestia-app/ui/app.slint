@@ -188,6 +188,7 @@ export component AppWindow inherits Window {
     callback open-tools();
     callback tools-open-web-ui();
     callback tools-host-report();
+    callback tools-check-hdr(int);
     callback tools-refresh();
     callback tools-recover-display();
     callback tools-run-command(int);
@@ -289,7 +290,7 @@ export component AppWindow inherits Window {
     in property <[string]> cfg-codec-options;
     in-out property <int> cfg-codec: 0;
     in-out property <int> cfg-audio: 0;
-    in-out property <bool> cfg-hdr;
+    in-out property <int> cfg-video-range;
     in-out property <bool> cfg-virtual-display: true;
     in-out property <bool> cfg-host-audio;
     in-out property <bool> cfg-gamescope;
@@ -783,6 +784,9 @@ export component AppWindow inherits Window {
             host-report => {
                 root.tools-host-report();
             }
+            check-hdr(mode) => {
+                root.tools-check-hdr(mode);
+            }
             refresh => {
                 root.tools-refresh();
             }
@@ -823,7 +827,7 @@ export component AppWindow inherits Window {
             metered-bitrate-mbps <=> root.cfg-metered-bitrate;
             codec <=> root.cfg-codec;
             audio <=> root.cfg-audio;
-            hdr <=> root.cfg-hdr;
+            video-range <=> root.cfg-video-range;
             virtual-display <=> root.cfg-virtual-display;
             host-audio <=> root.cfg-host-audio;
             gamescope <=> root.cfg-gamescope;
