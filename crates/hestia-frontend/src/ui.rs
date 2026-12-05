@@ -170,7 +170,7 @@ pub struct SettingsForm {
     pub metered_bitrate_mbps: f32,
     pub codec: i32,
     pub audio: i32,
-    pub hdr: bool,
+    pub video_range: i32,
     pub virtual_display: bool,
     pub host_audio: bool,
     pub gamescope: bool,

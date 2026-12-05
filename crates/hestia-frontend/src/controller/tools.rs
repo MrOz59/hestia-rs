@@ -57,6 +57,24 @@ impl Controller {
         self.tools_refresh();
     }
 
+    /// Runs the selected mode against the host's normal Desktop app.
+    pub fn tools_check_hdr(self: &Shared, selection: i32) {
+        let Some(check) = super::hdr_check::HdrCheck::from_index(selection) else {
+            return;
+        };
+        let desktop = self
+            .state()
+            .apps
+            .iter()
+            .find(|app| app.title.eq_ignore_ascii_case("Desktop"))
+            .map(|app| app.id);
+        if let Some(app_id) = desktop {
+            self.launch_after_checks(app_id, false, Some(check));
+        } else {
+            self.toast("This check needs the host's Desktop app.");
+        }
+    }
+
     pub fn tools_refresh(self: &Shared) {
         let Some(id) = self.state().current_host.clone() else {
             return;

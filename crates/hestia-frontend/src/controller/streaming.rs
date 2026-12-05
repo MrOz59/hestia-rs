@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hestia_core::TouchMode;
 use hestia_core::diagnosis::{self, Bottleneck, SpikeHistory};
 use hestia_core::report::StatsSample;
 use hestia_core::shortcuts::{ShortcutAction, Shortcuts};
 use hestia_core::stream::input::Modifiers;
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
 use hestia_core::{LaunchedSession, ManagedStream, StreamHost};
+use hestia_core::{TouchMode, VideoRange};
 use hestia_media::{DecodeStats, DecodingSink};
 use log::{info, warn};
 
@@ -42,6 +42,50 @@ pub(super) struct ActiveStream {
     audio: Arc<hestia_media::AudioStats>,
     /// Bluetooth, Wi-Fi and the audio route while the stream runs.
     radio: Arc<Mutex<RadioWatch>>,
+    hdr: Arc<Mutex<HdrStatus>>,
+}
+
+impl ActiveStream {
+    fn pictures_delivered(&self) -> u64 {
+        #[cfg(target_os = "android")]
+        if let Some(releases) = self.decode.direct_video.counts().visible_releases {
+            return releases;
+        }
+        self.present
+            .delivered
+            .load(Ordering::Relaxed)
+            .max(self.present.gpu.drawn.load(Ordering::Relaxed))
+    }
+}
+
+#[derive(Default)]
+struct HdrStatus {
+    requested: VideoRange,
+    ten_bit: Option<bool>,
+    hdr10plus_negotiated: bool,
+    host_hdr: Option<bool>,
+    dynamic_metadata: bool,
+}
+
+impl HdrStatus {
+    fn notice(&self) -> Option<&'static str> {
+        if !self.requested.is_hdr() {
+            return None;
+        }
+        match (self.ten_bit, self.host_hdr) {
+            (Some(false), _) => Some("The host and device could not negotiate a 10-bit codec. Streaming in SDR."),
+            (_, Some(false)) => Some("The host is sending SDR for this session."),
+            (_, Some(true)) if self.dynamic_metadata => Some("Receiving HDR10+ video and dynamic metadata."),
+            (_, Some(true)) if self.requested == VideoRange::Hdr10Plus && self.hdr10plus_negotiated => {
+                Some("Receiving HDR10. Waiting for HDR10+ metadata.")
+            }
+            (_, Some(true)) if self.requested == VideoRange::Hdr10Plus => {
+                Some("HDR10+ is unavailable for this stream. Receiving HDR10.")
+            }
+            (_, Some(true)) => Some("Receiving HDR10 video."),
+            _ => None,
+        }
+    }
 }
 
 /// How often Bluetooth and the Wi-Fi link are read during a stream (the
@@ -293,9 +337,28 @@ struct Listener {
     /// The audio playback path's counters (its output, for the radio watch).
     audio: Arc<hestia_media::AudioStats>,
     radio: Arc<Mutex<RadioWatch>>,
+    hdr: Arc<Mutex<HdrStatus>>,
 }
 
 impl Listener {
+    fn update_hdr(&self, update: impl FnOnce(&mut HdrStatus)) {
+        let notice = {
+            let mut status = self.hdr.lock().unwrap_or_else(|p| p.into_inner());
+            let before = status.notice();
+            update(&mut status);
+            status.notice().filter(|after| Some(*after) != before)
+        };
+        if let Some(notice) = notice {
+            let controller = self.controller.clone();
+            let generation = self.generation;
+            self.controller.ui(move |ui| {
+                if ui.screen() == Screen::Stream && controller.stream_is(generation) {
+                    controller.toast(notice);
+                }
+            });
+        }
+    }
+
     /// Once a second: Bluetooth turned on, headphones connected, the audio
     /// moving to them, or the Wi-Fi changing band go to the log and the
     /// report's events.
@@ -517,6 +580,22 @@ impl SessionListener for Listener {
             StreamEvent::HdrMode(on) => {
                 info!("host HDR mode: {on}");
                 report::lock(&self.report).event(format!("host HDR mode: {on}"));
+                self.update_hdr(|status| {
+                    status.host_hdr = Some(on);
+                    if !on {
+                        status.dynamic_metadata = false;
+                    }
+                });
+            }
+            StreamEvent::DolbyVisionMetadata => {
+                let message = "received in-band Dolby Vision Profile 8.1 metadata";
+                info!("{message}");
+                report::lock(&self.report).event(message);
+            }
+            StreamEvent::Hdr10PlusMetadata => {
+                info!("received in-band HDR10+ dynamic metadata");
+                report::lock(&self.report).event("received in-band HDR10+ dynamic metadata");
+                self.update_hdr(|status| status.dynamic_metadata = true);
             }
             StreamEvent::StageStarting(stage) => report::lock(&self.report).event(format!("starting {stage:?}")),
             StreamEvent::StageFailed(stage, e) => {
@@ -577,7 +656,28 @@ impl Controller {
         launch: Launch,
     ) -> Result<(), String> {
         let (decoder, formats) = video.decoder;
-        let config = launched.stream_config(&formats).map_err(|e| e.to_string())?;
+        let mut config = launched.stream_config(&formats).map_err(|e| e.to_string())?;
+        let requested = launched.settings.video_range;
+        config.hevc_hdr10plus = requested == VideoRange::Hdr10Plus && video.hevc_hdr10plus;
+        config.hevc_dolby_vision = requested == VideoRange::DolbyVision && video.hevc_dolby_vision;
+        if requested == VideoRange::DolbyVision {
+            report::lock(&session_report).field(
+                "Launch",
+                "device Dolby Vision Profile 8.1 support",
+                video.hevc_dolby_vision,
+            );
+        }
+        let hdr = Arc::new(Mutex::new(HdrStatus {
+            requested,
+            ..Default::default()
+        }));
+        if cfg!(target_os = "android") && launched.request.hdr {
+            report::lock(&session_report).field(
+                "Launch",
+                "device HEVC HDR10+ support",
+                video.hevc_hdr10plus.to_string(),
+            );
+        }
         #[cfg(target_os = "android")]
         let config = platform::configure_stream_network(config);
         hestia_core::add_stream_config_to_report(&config, decoder.name(), &mut report::lock(&session_report));
@@ -624,6 +724,7 @@ impl Controller {
             undecoded_secs: AtomicU32::new(0),
             audio: audio.clone(),
             radio: radio.clone(),
+            hdr: hdr.clone(),
         });
         // Android direct video: the helper adds the surface now, while the
         // RTSP handshake runs; the decoder waits a little for it.
@@ -674,6 +775,10 @@ impl Controller {
             return Err("cancelled".into());
         }
         let details = session.details();
+        listener.update_hdr(|status| {
+            status.ten_bit = Some(details.video_format.ten_bit);
+            status.hdr10plus_negotiated = details.hevc_hdr10plus;
+        });
         let codec = format!("{:?}", details.video_format.codec);
         info!("streaming {size} {codec} from {}", launched.host.name);
         *listener.video.lock().unwrap_or_else(|p| p.into_inner()) = format!("{size}@{} {codec}", launched.request.fps);
@@ -731,6 +836,7 @@ impl Controller {
             present,
             audio,
             radio,
+            hdr,
         });
         if let Some(previous) = previous {
             previous.present.close();
@@ -786,7 +892,7 @@ impl Controller {
     }
 
     fn await_launch_picture(self: &Shared, ui: &dyn View, generation: u64, connected: Instant) {
-        let (launch, ready, revealed) = {
+        let (launch, ready, revealed, hdr) = {
             let guard = self.active_stream();
             let Some(active) = guard.as_ref().filter(|a| a.generation == generation) else {
                 return;
@@ -801,7 +907,7 @@ impl Controller {
                 .visible_releases
                 .map_or(handoff, |count| count > 0);
             let ready = handoff || active.present.gpu.drawn.load(Ordering::Relaxed) != 0;
-            (active.launch, ready, active.revealed.clone())
+            (active.launch, ready, active.revealed.clone(), active.hdr.clone())
         };
         if !self.launch_current(launch.seq) || ui.screen() != Screen::Launching {
             self.end_stream(Some(generation), None, false);
@@ -820,6 +926,13 @@ impl Controller {
                 platform::set_gamepads_streaming(true);
                 if launch.hdr_fallback {
                     self.toast(super::launch::HDR_FALLBACK_NOTICE);
+                } else if let Some(notice) = hdr.lock().unwrap_or_else(|p| p.into_inner()).notice() {
+                    self.toast(notice);
+                }
+                if let Some(check) = launch.hdr_check {
+                    let c = self.clone();
+                    self.toast(format!("Checking {} on Desktop…", check.label()));
+                    self.ui_after(Duration::from_secs(3), move |_| c.sample_hdr_check(generation, check));
                 }
             }
             LaunchStatus::TimedOut => {
@@ -830,6 +943,48 @@ impl Controller {
                 );
             }
         }
+    }
+
+    fn sample_hdr_check(self: &Shared, generation: u64, check: super::hdr_check::HdrCheck) {
+        let start = {
+            let guard = self.active_stream();
+            let Some(active) = guard.as_ref().filter(|a| a.generation == generation) else {
+                return;
+            };
+            active.pictures_delivered()
+        };
+        let c = self.clone();
+        self.ui_after(Duration::from_secs(3), move |_| {
+            let result = {
+                let guard = c.active_stream();
+                let Some(active) = guard.as_ref().filter(|a| a.generation == generation) else {
+                    return;
+                };
+                let status = active.hdr.lock().unwrap_or_else(|p| p.into_inner());
+                let pictures = active.pictures_delivered().saturating_sub(start);
+                #[cfg(target_os = "android")]
+                let reports_pq = active.decode.direct_video.reports_pq();
+                #[cfg(not(target_os = "android"))]
+                let reports_pq = None;
+                let result = check.result(
+                    status.ten_bit,
+                    status.host_hdr,
+                    status.dynamic_metadata,
+                    pictures,
+                    reports_pq,
+                );
+                let mut report = report::lock(&active.report);
+                report.field("HDR compatibility", "pictures in the last three seconds", pictures);
+                report.field(
+                    "HDR compatibility",
+                    "decoder reports PQ",
+                    reports_pq.map_or("unknown", |pq| if pq { "yes" } else { "no" }),
+                );
+                report.field("HDR compatibility", "result", result);
+                result
+            };
+            c.end_stream(Some(generation), Some(result.into()), false);
+        });
     }
 
     /// Stops the stream (`generation`: only if it is still that stream).
@@ -1009,7 +1164,8 @@ impl Controller {
                 (None, true) => "quit by the user".to_owned(),
                 (None, false) => "disconnected by the user".to_owned(),
             };
-            let show_report = c.finish_report(session_report, &outcome, Some(host_id.clone()));
+            let show_report =
+                c.finish_report(session_report, &outcome, Some(host_id.clone())) || launch.hdr_check.is_some();
             platform::set_keyboard_visible(false);
             platform::set_stream_mode(false, hestia_core::StreamOrientation::default());
             Self::stop_direct_video();
@@ -1607,6 +1763,29 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hdr_notice_distinguishes_ten_bit_video_from_hdr10_and_dynamic_metadata() {
+        let mut status = super::HdrStatus {
+            requested: VideoRange::Hdr,
+            ten_bit: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(status.notice(), None);
+        status.host_hdr = Some(false);
+        assert_eq!(status.notice(), Some("The host is sending SDR for this session."));
+        status.host_hdr = Some(true);
+        assert_eq!(status.notice(), Some("Receiving HDR10 video."));
+        status.requested = VideoRange::Hdr10Plus;
+        assert_eq!(
+            status.notice(),
+            Some("HDR10+ is unavailable for this stream. Receiving HDR10.")
+        );
+        status.hdr10plus_negotiated = true;
+        assert_eq!(status.notice(), Some("Receiving HDR10. Waiting for HDR10+ metadata."));
+        status.dynamic_metadata = true;
+        assert_eq!(status.notice(), Some("Receiving HDR10+ video and dynamic metadata."));
+    }
+
     use super::*;
 
     const ALL: Modifiers = Modifiers {

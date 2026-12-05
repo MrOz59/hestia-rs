@@ -666,6 +666,57 @@ pub fn is_keyframe_bitstream(data: &[u8], codec: VideoCodec) -> bool {
     false
 }
 
+fn contains_hevc_hdr10plus(mut data: &[u8]) -> bool {
+    const START: [u8; 3] = [0, 0, 1];
+    const HDR10PLUS: [u8; 7] = [0xb5, 0, 0x3c, 0, 1, 4, 1];
+    let start = |bytes: &[u8]| bytes.windows(3).position(|w| w == START);
+    let Some(first) = start(data) else { return false };
+    data = &data[first + START.len()..];
+    while data.len() >= 2 {
+        let kind = (data[0] >> 1) & 0x3f;
+        if kind < 32 {
+            return false;
+        }
+        let end = start(&data[2..]).map_or(data.len(), |pos| pos + 2);
+        if kind == 39 {
+            let mut zeros = 0;
+            let mut rbsp = data[2..end].iter().copied().filter(|&b| {
+                let escape = zeros == 2 && b == 3;
+                zeros = if b == 0 { (zeros + 1).min(2) } else { 0 };
+                !escape
+            });
+            fn sei_value(bytes: &mut impl Iterator<Item = u8>) -> Option<usize> {
+                let mut value = 0usize;
+                for b in bytes {
+                    value = value.checked_add(usize::from(b))?;
+                    if b != 255 {
+                        return Some(value);
+                    }
+                }
+                None
+            }
+            while let Some(kind) = sei_value(&mut rbsp) {
+                let Some(size) = sei_value(&mut rbsp) else { break };
+                if kind == 4 && size > HDR10PLUS.len() {
+                    let mut payload = rbsp.by_ref().take(size);
+                    let matches = payload.by_ref().take(HDR10PLUS.len()).eq(HDR10PLUS);
+                    let remaining = payload.count();
+                    if matches && remaining == size - HDR10PLUS.len() {
+                        return true;
+                    }
+                } else if rbsp.by_ref().take(size).count() != size {
+                    break;
+                }
+            }
+        }
+        if end == data.len() {
+            break;
+        }
+        data = &data[end + START.len()..];
+    }
+    false
+}
+
 /// Configuration of the receive side.
 #[derive(Debug, Clone)]
 pub struct VideoConfig {
@@ -674,6 +725,8 @@ pub struct VideoConfig {
     pub ping_payload: Option<[u8; 16]>,
     pub packet_size: u32,
     pub format: VideoFormat,
+    pub hevc_hdr10plus: bool,
+    pub hevc_dolby_vision: bool,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -714,6 +767,8 @@ pub enum VideoFeedback {
     FecStatus(FrameFecStatus),
     NeedIdr { loss_detected_at: Option<Instant> },
     FirstFrame,
+    Hdr10PlusMetadata,
+    DolbyVisionMetadata,
     NoVideo,
     VideoStalled,
     SocketFailed(String),
@@ -915,6 +970,7 @@ impl VideoReceiver {
         sink.attach_failure_handler(Box::new(move |why| {
             failed(VideoFeedback::SinkFailed(why));
         }));
+        sink.set_hevc_dolby_vision(cfg.hevc_dolby_vision);
         sink.setup(cfg.format, cfg.width, cfg.height, cfg.fps)
             .map_err(|e| io::Error::other(format!("video decoder setup failed: {e}")))?;
         let socket = bind_udp(&cfg.remote)?;
@@ -1047,6 +1103,8 @@ fn receive_loop(
     let mut buf = vec![0u8; shard_len + ENC_PREFIX_LEN + 64];
     let mut activity = VideoActivity::new(Instant::now());
     let mut first_frame = false;
+    let mut check_hdr10plus = cfg.hevc_hdr10plus;
+    let mut check_dolby_vision = cfg.hevc_dolby_vision;
     let mut idr = IdrRequests::default();
     let frame_interval = Duration::from_micros(1_000_000 / u64::from(cfg.fps.max(1)));
     idr.note_timing(&counters.recovery);
@@ -1143,6 +1201,14 @@ fn receive_loop(
                     }
                 }
                 AssemblerOutput::Frame(frame) => {
+                    if check_dolby_vision && crate::dolby_vision::has_rpu(&frame.data) {
+                        check_dolby_vision = false;
+                        emit(VideoFeedback::DolbyVisionMetadata);
+                    }
+                    if check_hdr10plus && contains_hevc_hdr10plus(&frame.data) {
+                        check_hdr10plus = false;
+                        emit(VideoFeedback::Hdr10PlusMetadata);
+                    }
                     if !first_frame {
                         first_frame = true;
                         emit(VideoFeedback::FirstFrame);
@@ -1790,6 +1856,35 @@ mod tests {
             let mut payload = vec![1, 0, 0, 2, 0, 0, 0, 0, 0, 0];
             payload[4..6].copy_from_slice(&last.to_le_bytes());
             assert!(depacketize(1, &[payload], VideoCodec::PyroWave).is_none());
+        }
+    }
+
+    #[test]
+    fn hevc_hdr10plus_prefix_survives_shards_and_fec() {
+        // A registered T.35 Profile A prefix SEI from a PQ HEVC fixture.
+        let hdr10plus = [
+            0x00, 0x00, 0x00, 0x01, 0x4e, 0x01, 0x04, 0x31, 0xb5, 0x00, 0x3c, 0x00, 0x01, 0x04, 0x01, 0x40, 0x00, 0x00,
+            0x03, 0x01, 0x38, 0x80, 0x9c, 0x40, 0x4e, 0x20, 0x02, 0x20, 0xe4, 0x08, 0x00, 0x60, 0x28, 0x00, 0x00, 0x50,
+            0x03, 0xfc, 0xc8, 0x26, 0x21, 0x90, 0x26, 0x22, 0x58, 0x26, 0x22, 0xd0, 0xf3, 0x02, 0xf8, 0xf3, 0x03, 0x1a,
+            0x71, 0x00, 0x00, 0x03, 0x00, 0x80,
+        ];
+        let mut asm = FrameAssembler::new(PACKET_SIZE as u32, VideoCodec::Hevc);
+        assert!(contains_hevc_hdr10plus(&hdr10plus));
+        assert!(!contains_hevc_hdr10plus(&hdr10plus[..25]));
+        let start = Instant::now();
+        for (index, nal_type) in [19, 1].into_iter().enumerate() {
+            let frame = index as u32 + 1;
+            // Make the SEI cross the first shard boundary. Omit the first shard
+            // so the assembler has to reconstruct the beginning through FEC.
+            let mut data = vec![0, 0, 0, 1, 0x4e, 1];
+            data.resize(PACKET_SIZE - NV_HEADER_LEN - 24, 0x55);
+            data.extend_from_slice(&hdr10plus);
+            data.extend_from_slice(&[0, 0, 0, 1, nal_type << 1, 1, 0x80]);
+            data.resize(data.len() + 50, 0x55);
+            let packets = packetize(frame, &data, PACKET_SIZE, 50, index as u16 * 10, index == 0);
+            let out: Vec<_> = packets.iter().skip(1).flat_map(|p| asm.add_at(p, start)).collect();
+            assert!(matches!(&out[..], [AssemblerOutput::Frame(f)] if f.keyframe == (index == 0) && f.data == data));
+            assert!(matches!(&out[..], [AssemblerOutput::Frame(f)] if contains_hevc_hdr10plus(&f.data)));
         }
     }
 

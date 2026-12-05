@@ -492,7 +492,7 @@ impl View for SlintView<'_> {
         w.set_cfg_metered_bitrate(form.metered_bitrate_mbps);
         w.set_cfg_codec(form.codec);
         w.set_cfg_audio(form.audio);
-        w.set_cfg_hdr(form.hdr);
+        w.set_cfg_video_range(form.video_range);
         w.set_cfg_virtual_display(form.virtual_display);
         w.set_cfg_host_audio(form.host_audio);
         w.set_cfg_gamescope(form.gamescope);
@@ -525,7 +525,7 @@ impl View for SlintView<'_> {
             metered_bitrate_mbps: w.get_cfg_metered_bitrate(),
             codec: w.get_cfg_codec(),
             audio: w.get_cfg_audio(),
-            hdr: w.get_cfg_hdr(),
+            video_range: w.get_cfg_video_range(),
             virtual_display: w.get_cfg_virtual_display(),
             host_audio: w.get_cfg_host_audio(),
             gamescope: w.get_cfg_gamescope(),
@@ -676,6 +676,8 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     ui.on_tools_open_web_ui(move || c.tools_open_web_ui());
     let c = controller.clone();
     ui.on_tools_host_report(move || c.tools_host_report());
+    let c = controller.clone();
+    ui.on_tools_check_hdr(move |mode| c.tools_check_hdr(mode));
 
     let c = controller.clone();
     ui.on_open_settings(move || c.open_settings());

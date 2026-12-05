@@ -66,17 +66,21 @@ repeated failures space the requests out instead of flooding the host.
 stream starts and tells the host which formats it can take. For SDR,
 turning off **Hardware decoding** selects the OpenH264 fallback.
 
-### HDR10 on Android
+### High Definition Media on Android
 
-Turn on **HDR** to stream from an HDR-capable host to an HDR10 display.
-Hestia RS checks for a hardware HEVC or AV1 HDR10 decoder at the requested
-resolution and frame rate. It selects direct playback for that session and
-offers compatible ten-bit formats first. The decoder reads the stream's
-colour information. When the host also sends HDR10 mastering metadata on
-the control stream, Hestia passes it to the running Android decoder. Decoder
-support for this update varies. A rejected update leaves playback running.
-If the client cannot present HDR10, the launch requests
-SDR with the usual playback settings and records the reason in the report.
+In **Settings → High Definition Media**, choose **HDR** for standard HDR10 or
+**HDR10+** for dynamic HDR metadata. Enabling either switch turns off the
+other. Turn both off for SDR. The **Speakers** choice applies independently.
+
+Hestia RS checks for a hardware HDR decoder at the requested resolution and
+frame rate and selects direct playback for the session. The decoder reads
+the stream's colour information. When the host also sends HDR10 mastering
+metadata on the control stream, Hestia passes it to the running Android
+decoder. Decoder support for this update varies. A rejected update leaves
+playback running. HDR10+ also needs a compatible display and decoder,
+support on the host, and a shared HEVC Main 10 mode. Playback can fall back
+to HDR10 or SDR. The stream report records the selected mode and any HDR10+
+metadata received.
 
 ### VA-API (Linux)
 
@@ -119,6 +123,16 @@ references; libva runs the GPU's decoder. 8-bit 4:2:0 H.264, HEVC and AV1.
   reset flushes the decoder, which resumes at the next keyframe. If the
   device cannot be opened mid-stream, or cros-codecs panics, the stream
   stops with the reason (no switch to software mid-stream).
+
+### MediaCodec Direct video (Android)
+
+For HEVC Main 10 in Direct video, Hestia RS uses the vendor's
+`vdec-lowlatency` option on Realtek Codec2 decoders. Android's standard
+`low-latency` option can leave some TCL TVs waiting for frames.
+
+If this Realtek decoder fails to start or stalls, Hestia RS tries once with
+its low-latency options disabled. Three input timeouts within ten seconds
+also trigger recovery on this path.
 
 ### OpenH264
 

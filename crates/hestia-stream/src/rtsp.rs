@@ -283,6 +283,8 @@ pub struct HandshakeConfig {
     pub bitrate_kbps: u32,
     pub packet_size: u32,
     pub formats: Vec<VideoFormat>,
+    pub hevc_hdr10plus: bool,
+    pub hevc_dolby_vision: bool,
     pub audio_channels: u8,
     pub audio_channel_mask: u32,
     pub streaming_remotely: bool,
@@ -299,6 +301,9 @@ pub struct Negotiated {
     pub video_ping_payload: Option<[u8; 16]>,
     pub control_connect_data: u32,
     pub video_format: VideoFormat,
+    /// The client requested in-band HDR10+. Receipt is confirmed separately.
+    pub hevc_hdr10plus: bool,
+    pub hevc_dolby_vision: bool,
     pub audio_format: AudioFormat,
     pub audio_packet_duration_ms: u32,
     pub encryption_enabled: u32,
@@ -469,8 +474,16 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
         None,
     )?;
     let host_sdp = HostSdp::new(String::from_utf8_lossy(&describe.body).into_owned());
-    let video_format = host_sdp
-        .negotiate_video(&cfg.formats, cfg.server_codec_modes)
+    let dolby_vision_format = cfg
+        .hevc_dolby_vision
+        .then(|| host_sdp.negotiate_dolby_vision(&cfg.formats, cfg.server_codec_modes))
+        .flatten();
+    let hdr10plus_format = (dolby_vision_format.is_none() && cfg.hevc_hdr10plus)
+        .then(|| host_sdp.negotiate_hdr10plus(&cfg.formats, cfg.server_codec_modes))
+        .flatten();
+    let video_format = dolby_vision_format
+        .or(hdr10plus_format)
+        .or_else(|| host_sdp.negotiate_video(&cfg.formats, cfg.server_codec_modes))
         .ok_or(RtspError::NoCommonVideoFormat)?;
     let (normal_audio, high_audio) = host_sdp.opus_configs(cfg.audio_channels);
     let high_quality_audio = cfg.bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
@@ -532,6 +545,8 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(0),
         video_format,
+        hevc_hdr10plus: hdr10plus_format.is_some(),
+        hevc_dolby_vision: dolby_vision_format.is_some(),
         audio_format,
         audio_packet_duration_ms: 5,
         encryption_enabled: encryption,
@@ -543,6 +558,20 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
             || video.get("X-SS-Ping-Payload").is_some(),
     };
 
+    if cfg.hevc_hdr10plus {
+        if negotiated.hevc_hdr10plus {
+            info!("requesting in-band HDR10+ on the negotiated HEVC Main10 stream");
+        } else if !host_sdp.supports_hevc_hdr10plus() {
+            info!("this host session did not offer HDR10+");
+        } else {
+            info!("the negotiated video format does not carry HEVC HDR10+");
+        }
+    }
+    if negotiated.hevc_dolby_vision {
+        info!("requesting Dolby Vision Profile 8.1 on the negotiated HEVC Main10 stream");
+    } else if cfg.hevc_dolby_vision {
+        info!("this host session did not offer a compatible Dolby Vision Profile 8.1 stream");
+    }
     let announce = sdp::build_announce(&AnnounceParams {
         width: cfg.width,
         height: cfg.height & !1,
@@ -550,6 +579,8 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
         packet_size,
         bitrate_kbps: cfg.bitrate_kbps,
         format: video_format,
+        hevc_hdr10plus: negotiated.hevc_hdr10plus,
+        hevc_dolby_vision: negotiated.hevc_dolby_vision,
         audio_channels: cfg.audio_channels,
         audio_channel_mask: cfg.audio_channel_mask,
         high_quality_audio,
