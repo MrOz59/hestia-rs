@@ -60,6 +60,24 @@ pub(super) fn with_helper(
     })
 }
 
+pub(crate) fn hdr_display_peak_nits() -> Option<u16> {
+    let mut peak = None;
+    with_helper(|env, activity, class| {
+        let nits = env
+            .call_static_method(
+                class,
+                "hdrDisplayPeakNits",
+                "(Landroid/app/Activity;)I",
+                &[jni::objects::JValue::Object(activity)],
+            )?
+            .i()?;
+        peak = u16::try_from(nits).ok().filter(|v| (100..=10_000).contains(v));
+        Ok(())
+    })
+    .ok()?;
+    peak
+}
+
 pub(crate) fn compressed_audio_summary() -> Result<String, String> {
     use jni::objects::{JString, JValue};
 

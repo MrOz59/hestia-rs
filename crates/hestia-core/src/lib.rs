@@ -589,6 +589,7 @@ impl LaunchedSession {
             },
             video_formats,
             hevc_hdr10plus: false,
+            hdr_game_peak_nits: None,
             hevc_dolby_vision: false,
             audio_channels: self.request.audio.channel_count() as u8,
             audio_channel_mask: self.request.audio.channel_mask(),

@@ -654,6 +654,10 @@ impl Controller {
                 video.hevc_dolby_vision,
             );
         }
+        #[cfg(target_os = "android")]
+        if launched.request.hdr && requested != VideoRange::Hdr10Plus {
+            config.hdr_game_peak_nits = crate::platform::hdr_display_peak_nits();
+        }
         let hdr = Arc::new(Mutex::new(HdrStatus {
             requested,
             ..Default::default()

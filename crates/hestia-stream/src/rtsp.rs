@@ -284,6 +284,7 @@ pub struct HandshakeConfig {
     pub packet_size: u32,
     pub formats: Vec<VideoFormat>,
     pub hevc_hdr10plus: bool,
+    pub hdr_game_peak_nits: Option<u16>,
     pub hevc_dolby_vision: bool,
     pub audio_channels: u8,
     pub audio_channel_mask: u32,
@@ -567,6 +568,18 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
             info!("the negotiated video format does not carry HEVC HDR10+");
         }
     }
+    let hdr_game_peak_nits = cfg.hdr_game_peak_nits.filter(|peak| {
+        host_sdp.supports_game_hdr_mapping()
+            && video_format.codec == crate::sink::VideoCodec::Hevc
+            && video_format.ten_bit
+            && !video_format.yuv444
+            && !negotiated.hevc_hdr10plus
+            && !negotiated.hevc_dolby_vision
+            && (100..=10_000).contains(peak)
+    });
+    if let Some(peak) = hdr_game_peak_nits {
+        info!("requesting host game HDR tone mapping to {peak} nits");
+    }
     if negotiated.hevc_dolby_vision {
         info!("requesting Dolby Vision Profile 8.1 on the negotiated HEVC Main10 stream");
     } else if cfg.hevc_dolby_vision {
@@ -580,6 +593,7 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
         bitrate_kbps: cfg.bitrate_kbps,
         format: video_format,
         hevc_hdr10plus: negotiated.hevc_hdr10plus,
+        hdr_game_peak_nits,
         hevc_dolby_vision: negotiated.hevc_dolby_vision,
         audio_channels: cfg.audio_channels,
         audio_channel_mask: cfg.audio_channel_mask,
