@@ -654,6 +654,10 @@ impl Controller {
         let mut config = launched.stream_config(&formats).map_err(|e| e.to_string())?;
         let requested = launched.settings.video_range;
         config.hevc_hdr10plus = requested == VideoRange::Hdr10Plus && video.hevc_hdr10plus;
+        #[cfg(target_os = "android")]
+        if launched.request.hdr && requested != VideoRange::Hdr10Plus {
+            config.hdr_game_peak_nits = crate::platform::hdr_display_peak_nits();
+        }
         let hdr = Arc::new(Mutex::new(HdrStatus {
             requested,
             ..Default::default()
