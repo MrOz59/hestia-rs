@@ -14,10 +14,13 @@ mod radio;
 mod reports;
 
 #[cfg(target_os = "android")]
-pub(crate) use android::{hdr_display_peak_nits, stream_video_decoders};
+pub(crate) use android::{compressed_audio_summary, stream_video_decoders};
 #[cfg(target_os = "android")]
 pub use android::{set_android_app, video_decoders};
 pub use clipboard::{clipboard_stamp, clipboard_text, set_clipboard_text};
+
+#[cfg(target_os = "android")]
+pub(crate) use android::hdr_display_peak_nits;
 pub(crate) use display::set_direct_video_scale;
 pub use display::{device_summary, native_display, set_direct_video, set_stream_mode};
 #[cfg(target_os = "android")]
@@ -36,3 +39,6 @@ pub use network::route_for;
 pub(crate) use network::{configure_stream_network, stream_network_metered};
 pub use radio::{audio_output_name, radio_summary, radio_value, shared_band_warning, wifi_band};
 pub use reports::{export_label, export_report, open_url, reports_dir};
+
+#[cfg(target_os = "android")]
+pub(crate) use android::dolby_vision81_decoder;
