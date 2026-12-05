@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use hestia_stream::sink::HdrMetadataSource;
 use hestia_stream::{EncodedFrame, KeyframeRequester, SubmitResult, VideoFormat, VideoSink};
 use log::{info, warn};
 
@@ -117,6 +118,7 @@ impl FrameTiming {
 /// Consumes compressed access units. Decoders with asynchronous output can
 /// return the timing of a previous input when that picture becomes available.
 pub trait FrameDecoder: Send {
+    fn set_hevc_dolby_vision(&mut self, _enabled: bool) {}
     fn name(&self) -> &'static str;
     fn supports(&self, format: VideoFormat) -> bool;
     /// Called once the stream's format and size are known, before the
@@ -154,6 +156,8 @@ pub trait FrameDecoder: Send {
     }
 
     fn attach_stats(&mut self, _stats: Arc<DecodeStats>) {}
+
+    fn attach_hdr_metadata(&mut self, _source: HdrMetadataSource) {}
 
     /// A failure that requesting a new keyframe cannot recover from.
     fn terminal_error(&self) -> Option<&str> {
@@ -412,6 +416,12 @@ impl DecodingSink {
 }
 
 impl VideoSink for DecodingSink {
+    fn set_hevc_dolby_vision(&mut self, enabled: bool) {
+        if let Some(decoder) = self.decoder.as_mut() {
+            decoder.set_hevc_dolby_vision(enabled);
+        }
+    }
+
     fn setup(&mut self, format: VideoFormat, width: u32, height: u32, fps: u32) -> Result<(), String> {
         let mut decoder = self.decoder.take().ok_or("decoder already set up")?;
         if !decoder.supports(format) {
@@ -444,6 +454,12 @@ impl VideoSink for DecodingSink {
 
     fn attach_keyframe_requester(&mut self, requester: KeyframeRequester) {
         self.requester = Some(requester);
+    }
+
+    fn attach_hdr_metadata(&mut self, source: HdrMetadataSource) {
+        if let Some(decoder) = &mut self.decoder {
+            decoder.attach_hdr_metadata(source);
+        }
     }
 
     fn attach_failure_handler(&mut self, handler: Box<dyn Fn(String) + Send>) {

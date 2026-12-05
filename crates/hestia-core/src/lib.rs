@@ -413,6 +413,7 @@ pub struct ManagedStream {
 pub struct StreamDetails {
     pub video_format: stream::VideoFormat,
     pub hevc_hdr10plus: bool,
+    pub hevc_dolby_vision: bool,
     pub audio_format: stream::AudioFormat,
     pub encryption_enabled: u32,
     /// `x-ss-general.featureFlags` from the host (`stream::sdp::SS_FF_*`).
@@ -432,6 +433,7 @@ impl ManagedStream {
         StreamDetails {
             video_format: details.video_format,
             hevc_hdr10plus: details.hevc_hdr10plus,
+            hevc_dolby_vision: details.hevc_dolby_vision,
             audio_format: details.audio_format,
             encryption_enabled: details.encryption_enabled,
             host_feature_flags: details.host_feature_flags,
@@ -588,6 +590,7 @@ impl LaunchedSession {
             video_formats,
             hevc_hdr10plus: false,
             hdr_game_peak_nits: None,
+            hevc_dolby_vision: false,
             audio_channels: self.request.audio.channel_count() as u8,
             audio_channel_mask: self.request.audio.channel_mask(),
             remote_input_key: self.request.remote_input_key,
@@ -1389,6 +1392,21 @@ impl HestiaClient {
         Ok(f(&HestiaApi::new(&client)))
     }
 
+    /// Fetch capabilities from the paired host without preparing a session.
+    pub fn query_server_info(&self, id: &str) -> Result<ServerInfo> {
+        let record = self.host(id)?;
+        if !record.is_paired() {
+            return Err(CoreError::Host(hestia_nvhttp::NvHttpError::NotPaired));
+        }
+        let info = self.nvhttp(&record).server_info()?;
+        if !info.paired {
+            return Err(CoreError::Invalid(info.secure_error.unwrap_or_else(|| {
+                "The host did not confirm the paired connection.".to_owned()
+            })));
+        }
+        Ok(info)
+    }
+
     /// Starts (or resumes) an app with the current settings. On Hermes the
     /// session is prepared first through the Hestia API.
     pub fn launch(&self, id: &str, app_id: u32, device: &DeviceInfo) -> Result<LaunchedSession> {
@@ -1624,6 +1642,9 @@ pub fn add_stream_config_to_report(c: &hestia_stream::StreamConfig, decoder: &st
 /// Adds what the RTSP handshake settled on to a report.
 fn add_negotiated_to_report(n: &hestia_stream::rtsp::Negotiated, r: &mut report::StreamReport) {
     r.field("Negotiated", "video", format!("{:?}", n.video_format));
+    if n.hevc_dolby_vision {
+        r.field("Negotiated", "Dolby Vision Profile 8.1", "requested");
+    }
     if n.hevc_hdr10plus {
         r.field("Negotiated", "HDR10+", "requested");
     }

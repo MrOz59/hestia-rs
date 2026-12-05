@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use hestia_stream::sink::VideoCodec;
+use hestia_stream::sink::{HdrMetadataSource, HdrStaticMetadata, VideoCodec};
 use log::{info, warn};
 use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
 use ndk::media::media_codec::{
@@ -55,6 +55,7 @@ const INPUT_STALL_WINDOW: Duration = Duration::from_secs(10);
 const BUFFER_FLAG_CODEC_CONFIG: u32 = 2;
 /// How long the decoder waits for the direct video surface at start.
 const DIRECT_SURFACE_WAIT: Duration = Duration::from_millis(1500);
+const HDR_STATIC_INFO_KEY: &str = "hdr-static-info";
 
 /// The system clock MediaCodec renders on (`System.nanoTime`), in ns.
 fn monotonic_ns() -> i64 {
@@ -161,6 +162,7 @@ struct Running {
     direct: Option<(u64, Option<NativeWindow>)>,
     direct_measurement: Option<crate::direct_video::Measurement>,
     pacing: Option<(VsyncClock, ReleaseSchedule)>,
+    hdr_metadata: Option<HdrStaticMetadata>,
 }
 
 // SAFETY: see the type's documentation.
@@ -189,6 +191,10 @@ pub struct MediaCodecDecoder {
     /// 10-bit only with direct video, the one output that hands the decoded
     /// picture to the system compositor as it is.
     ten_bit: Vec<VideoCodec>,
+    hdr_metadata: Option<HdrMetadataSource>,
+    dolby_decoder: Option<(String, u8)>,
+    dolby_pending: bool,
+    dolby_parameter_sets: Option<Vec<u8>>,
     running: Option<Running>,
     /// What `configure` was asked for, to restart the codec differently.
     config: Option<(VideoFormat, u32, u32, u32)>,
@@ -243,6 +249,10 @@ impl MediaCodecDecoder {
             colorimetry,
             components,
             ten_bit: Vec::new(),
+            hdr_metadata: None,
+            dolby_decoder: None,
+            dolby_pending: false,
+            dolby_parameter_sets: None,
             running: None,
             config: None,
             last_output: None,
@@ -257,6 +267,11 @@ impl MediaCodecDecoder {
             #[cfg(feature = "openh264")]
             fallback: None,
         })
+    }
+
+    pub(crate) fn with_dolby_vision(mut self, decoder: Option<(String, u8)>) -> Self {
+        self.dolby_decoder = decoder;
+        self
     }
 
     /// Offer `codecs` as 10-bit too (HDR10 through direct video).
@@ -310,7 +325,15 @@ impl MediaCodecDecoder {
         output: Output,
         component: Option<&str>,
     ) -> Result<Running, String> {
-        let mime = mime(format.codec).ok_or("not a MediaCodec format")?;
+        let dolby = self.dolby_parameter_sets.as_ref().zip(self.dolby_decoder.as_ref());
+        let (mime, component) = if let Some((_, (decoder, _))) = dolby {
+            if output != Output::Direct {
+                return Err("Dolby Vision requires direct video".into());
+            }
+            ("video/dolby-vision", Some(decoder.as_str()))
+        } else {
+            (mime(format.codec).ok_or("not a MediaCodec format")?, component)
+        };
         if format.ten_bit && output != Output::Direct {
             return Err(format!("10-bit {mime} is shown through direct video only"));
         }
@@ -349,8 +372,12 @@ impl MediaCodecDecoder {
             }
             None => None,
         };
-        let realtek_hdr = realtek_hdr_direct(format, output, component);
-        let latency = low_latency_keys(realtek_hdr, self.plain_realtek_hdr);
+        let realtek_hdr = dolby.is_none() && realtek_hdr_direct(format, output, component);
+        let latency = if dolby.is_some() {
+            &[]
+        } else {
+            low_latency_keys(realtek_hdr, self.plain_realtek_hdr)
+        };
         if realtek_hdr {
             if self.plain_realtek_hdr {
                 info!("MediaCodec Realtek HEVC Main 10 Direct: no low-latency keys");
@@ -360,6 +387,13 @@ impl MediaCodecDecoder {
         }
         let media = |color: Option<i32>| {
             let mut media = Self::media_format(mime, w, h, fps);
+            if let Some((parameter_sets, (_, level))) = dolby {
+                // Match the HEVC parameter sets and Dolby decoder record supplied by Android's MP4 extractor.
+                media.set_buffer("csd-0", parameter_sets);
+                media.set_buffer("csd-2", &hestia_stream::dolby_vision::configuration_record(*level));
+                media.set_i32("profile", 0x100); // Android DolbyVisionProfileDvheSt
+                media.set_i32("level", 1 << (*level - 1));
+            }
             // MediaCodec reads colour from the bitstream. A Main 10 stream
             // can also carry SDR when the host output cannot switch to HDR.
             if let Some(color) = color {
@@ -424,6 +458,7 @@ impl MediaCodecDecoder {
             direct: direct.map(|(generation, window)| (generation, Some(window))),
             direct_measurement,
             pacing,
+            hdr_metadata: None,
         })
     }
 
@@ -506,6 +541,12 @@ impl MediaCodecDecoder {
 
     fn fall_back(&mut self, why: &str) -> Result<(), String> {
         warn!("MediaCodec output failed: {why}");
+        if self.dolby_parameter_sets.take().is_some() {
+            info!("Falling back from Dolby Vision to the HDR10 base layer");
+            self.start_output(&[Output::Direct], why)?;
+            self.report_decoder();
+            return Ok(());
+        }
         if self.running.as_ref().is_some_and(|running| running.realtek_hdr) {
             if self.plain_realtek_hdr {
                 return self.start_output(&[], why);
@@ -537,6 +578,21 @@ impl MediaCodecDecoder {
 }
 
 impl Running {
+    fn update_hdr_metadata(&mut self, metadata: Option<HdrStaticMetadata>) {
+        if metadata == self.hdr_metadata {
+            return;
+        }
+        self.hdr_metadata = metadata;
+        let Some(metadata) = metadata else { return };
+
+        let mut parameters = MediaFormat::new();
+        parameters.set_buffer(HDR_STATIC_INFO_KEY, &android_hdr_static_info(metadata));
+        match self.codec.set_parameters(parameters) {
+            Ok(()) => info!("MediaCodec accepted host HDR static metadata as a parameter"),
+            Err(error) => warn!("MediaCodec declined host HDR static metadata: {error:?}"),
+        }
+    }
+
     fn flush(&mut self) -> Result<(), String> {
         self.codec
             .flush()
@@ -818,6 +874,12 @@ impl Running {
                         format.i32("color-standard"),
                         transfer,
                     );
+                    if let Some(metadata) = self.hdr_metadata {
+                        let info = android_hdr_static_info(metadata);
+                        if format.buffer(HDR_STATIC_INFO_KEY) == Some(info.as_slice()) {
+                            info!("MediaCodec output carries the host HDR static metadata");
+                        }
+                    }
                 }
                 Ok(DequeuedOutputBufferInfoResult::OutputBuffersChanged) => {}
                 Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => break,
@@ -974,7 +1036,14 @@ fn convert(
 }
 
 impl FrameDecoder for MediaCodecDecoder {
+    fn set_hevc_dolby_vision(&mut self, enabled: bool) {
+        self.dolby_pending = enabled && self.dolby_decoder.is_some();
+    }
+
     fn name(&self) -> &'static str {
+        if self.dolby_parameter_sets.is_some() && self.running.is_some() {
+            return "MediaCodec (Dolby Vision Profile 8.1, direct to the display)";
+        }
         #[cfg(feature = "openh264")]
         if self.fallback.is_some() {
             return "OpenH264 (software; MediaCodec failed)";
@@ -1045,6 +1114,10 @@ impl FrameDecoder for MediaCodecDecoder {
         self.stats = Some(stats);
     }
 
+    fn attach_hdr_metadata(&mut self, source: HdrMetadataSource) {
+        self.hdr_metadata = Some(source);
+    }
+
     fn output_poll_interval(&self) -> Option<Duration> {
         let running = self.running.as_ref()?;
         if running.pending.is_empty() && running.rendered.is_empty() {
@@ -1106,6 +1179,9 @@ impl FrameDecoder for MediaCodecDecoder {
         if let Some(fatal) = &self.fatal {
             return Err(fatal.clone());
         }
+        if self.dolby_pending && frame.keyframe {
+            self.configure_dolby_from_keyframe(frame)?;
+        }
         self.check_renderer()?;
         if let Some(running) = &mut self.running {
             match running.sync_direct_surface() {
@@ -1121,6 +1197,13 @@ impl FrameDecoder for MediaCodecDecoder {
                 Ok(_) => {}
                 Err(e) => return self.observe_output(Err(e), true),
             }
+            if running.output == Output::Direct
+                && self.config.is_some_and(|(format, _, _, _)| format.ten_bit)
+                && let Some(source) = &self.hdr_metadata
+            {
+                let metadata = *source.lock().unwrap_or_else(|p| p.into_inner());
+                running.update_hdr_metadata(metadata);
+            }
         }
         let now = Instant::now();
         if self
@@ -1135,7 +1218,42 @@ impl FrameDecoder for MediaCodecDecoder {
     }
 }
 
+fn android_hdr_static_info(metadata: HdrStaticMetadata) -> [u8; 25] {
+    let mut info = [0; 25];
+    // Android prefixes the CTA Type 1 fields with descriptor ID 0.
+    info[1..].copy_from_slice(&metadata.0);
+    info
+}
+
 impl MediaCodecDecoder {
+    fn report_decoder(&self) {
+        if let Some(stats) = &self.stats {
+            *stats.decoder.lock().unwrap_or_else(|p| p.into_inner()) = self.name();
+        }
+    }
+
+    fn configure_dolby_from_keyframe(&mut self, frame: &EncodedFrame) -> Result<(), String> {
+        self.dolby_pending = false;
+        let Some((format, width, height, fps)) = self.config else {
+            return Ok(());
+        };
+        let Some(parameter_sets) = hestia_stream::dolby_vision::parameter_sets(&frame.data) else {
+            info!("The first keyframe had no usable Dolby Vision startup data. Keeping the HDR10 decoder");
+            return Ok(());
+        };
+        self.running = None;
+        self.dolby_parameter_sets = Some(parameter_sets);
+        match self.start(format, width, height, fps, Output::Direct, None) {
+            Ok(running) => {
+                self.running = Some(running);
+                info!("MediaCodec configured Dolby Vision Profile 8.1 on the direct surface");
+                self.report_decoder();
+                Ok(())
+            }
+            Err(error) => self.fall_back(&error),
+        }
+    }
+
     fn check_renderer(&mut self) -> Result<(), String> {
         if self.running.as_ref().is_some_and(|r| r.output == Output::Gpu)
             && let Some(why) = self.gpu_output.as_ref().and_then(|output| output.failure())

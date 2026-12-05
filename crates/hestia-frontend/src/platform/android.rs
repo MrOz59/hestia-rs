@@ -78,7 +78,45 @@ pub(crate) fn hdr_display_peak_nits() -> Option<u16> {
     peak
 }
 
+pub(crate) fn compressed_audio_summary() -> Result<String, String> {
+    use jni::objects::{JString, JValue};
+
+    let mut summary = String::new();
+    with_helper(|env, activity, helper| {
+        let result = env
+            .call_static_method(
+                helper,
+                "compressedAudioSummary",
+                "(Landroid/app/Activity;)Ljava/lang/String;",
+                &[JValue::Object(activity)],
+            )?
+            .l()?;
+        summary = env.get_string(&JString::from(result))?.into();
+        Ok(())
+    })?;
+    Ok(summary)
+}
+
 type VideoDecoders = Vec<(VideoCodec, String)>;
+
+pub(crate) fn hdr_display_luminance() -> String {
+    use jni::objects::{JString, JValue};
+
+    let mut luminance = "unavailable".to_owned();
+    let _ = with_helper(|env, activity, helper| {
+        let value = env
+            .call_static_method(
+                helper,
+                "describeHdrLuminance",
+                "(Landroid/app/Activity;)Ljava/lang/String;",
+                &[JValue::Object(activity)],
+            )?
+            .l()?;
+        luminance = env.get_string(&JString::from(value))?.into();
+        Ok(())
+    });
+    luminance
+}
 
 /// SDR candidates in Auto order, checked for the requested size and frame rate.
 pub fn video_decoders(width: u32, height: u32, fps: u32) -> Result<VideoDecoders, String> {
@@ -153,6 +191,36 @@ pub(crate) fn stream_video_decoders(
         Ok(())
     })?;
     Ok((decoders, ten_bit, hevc_hdr10plus))
+}
+
+pub(crate) fn dolby_vision81_decoder(width: u32, height: u32, fps: u32) -> Option<(String, u8)> {
+    use jni::objects::{JString, JValue};
+
+    let level = hestia_core::stream::dolby_vision::level(width, height, fps)?;
+    let mut decoder = None;
+    if let Err(error) = with_helper(|env, activity, helper| {
+        let name = env
+            .call_static_method(
+                helper,
+                "findDolbyVision81Decoder",
+                "(Landroid/app/Activity;IIII)Ljava/lang/String;",
+                &[
+                    JValue::Object(activity),
+                    JValue::Int(width as i32),
+                    JValue::Int(height as i32),
+                    JValue::Int(fps as i32),
+                    JValue::Int(i32::from(level)),
+                ],
+            )?
+            .l()?;
+        if !name.is_null() {
+            decoder = Some((env.get_string(&JString::from(name))?.into(), level));
+        }
+        Ok(())
+    }) {
+        log::warn!("could not check Android Dolby Vision Profile 8.1: {error}");
+    }
+    decoder
 }
 
 /// Loads HestiaHelper from the dex built by build.rs (embedded here) and

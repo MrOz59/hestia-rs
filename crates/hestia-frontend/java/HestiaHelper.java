@@ -10,8 +10,11 @@ import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.graphics.PixelFormat;
 import android.graphics.Region;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.net.ConnectivityManager;
@@ -25,6 +28,7 @@ import android.os.PersistableBundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.text.InputType;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.Surface;
@@ -67,6 +71,16 @@ public final class HestiaHelper {
     /**
      * Whether a HEVC or AV1 decoder lists a Main 10 HDR10 or HDR10+ profile.
      */
+    private static boolean supportsDolbyVision81(MediaCodecInfo.CodecCapabilities caps, int level) {
+        for (MediaCodecInfo.CodecProfileLevel profile : caps.profileLevels) {
+            if (profile.profile == MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt
+                    && profile.level >= level) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean supportsHdr10(MediaCodecInfo.CodecCapabilities caps, String mime) {
         if (!"video/hevc".equalsIgnoreCase(mime) && !"video/av01".equalsIgnoreCase(mime)) {
             return false;
@@ -99,11 +113,32 @@ public final class HestiaHelper {
         return Float.isFinite(peak) && peak >= 100 && peak <= 10000 ? Math.round(peak) : 0;
     }
 
+    /** Display-reported target luminance, for the optional HDR diagnostic. */
+    public static String describeHdrLuminance(Activity activity) {
+        Display display = Build.VERSION.SDK_INT >= 30
+                ? activity.getDisplay() : activity.getWindowManager().getDefaultDisplay();
+        Display.HdrCapabilities capabilities = display == null ? null : display.getHdrCapabilities();
+        if (capabilities == null || capabilities.getSupportedHdrTypes().length == 0) {
+            return "unavailable";
+        }
+        return "peak " + luminance(capabilities.getDesiredMaxLuminance(), false)
+                + ", frame-average max " + luminance(capabilities.getDesiredMaxAverageLuminance(), false)
+                + ", minimum " + luminance(capabilities.getDesiredMinLuminance(), true);
+    }
+
+    private static String luminance(float nits, boolean allowZero) {
+        if (!Float.isFinite(nits) || nits < 0 || (nits == 0 && !allowZero)) {
+            return "unknown";
+        }
+        return nits + " nits";
+    }
+
     private static boolean displaySupportsHdrType(Activity activity, int hdrType) {
         if (Build.VERSION.SDK_INT < 24) {
             return false;
         }
-        android.view.Display display = activity.getWindowManager().getDefaultDisplay();
+        android.view.Display display = Build.VERSION.SDK_INT >= 30
+                ? activity.getDisplay() : activity.getWindowManager().getDefaultDisplay();
         android.view.Display.HdrCapabilities caps = display == null ? null : display.getHdrCapabilities();
         if (caps == null) {
             return false;
@@ -139,8 +174,22 @@ public final class HestiaHelper {
         return false;
     }
 
+    /** Profile 8 requires a decoder and the active Dolby Vision output. */
+    public static String findDolbyVision81Decoder(Activity activity, int width, int height, int fps, int level) {
+        if (Build.VERSION.SDK_INT < 27
+                || !displaySupportsHdrType(activity, android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION)) {
+            return null;
+        }
+        return findVideoDecoder("video/dolby-vision", width, height, fps, false, 1 << (level - 1));
+    }
+
     /** A regular hardware decoder for the requested stream mode. */
     public static String findVideoDecoder(String mime, int width, int height, int fps, boolean hdr10) {
+        return findVideoDecoder(mime, width, height, fps, hdr10, 0);
+    }
+
+    private static String findVideoDecoder(String mime, int width, int height, int fps,
+                                           boolean hdr10, int dolbyLevel) {
         for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
             if (codec.isEncoder()) {
                 continue;
@@ -165,6 +214,7 @@ public final class HestiaHelper {
                             && !caps.isFeatureRequired(MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback)
                             && !caps.isFeatureRequired(MediaCodecInfo.CodecCapabilities.FEATURE_TunneledPlayback)
                             && (!hdr10 || supportsHdr10(caps, mime))
+                            && (dolbyLevel == 0 || supportsDolbyVision81(caps, dolbyLevel))
                             && video.areSizeAndRateSupported(width, height, fps)) {
                         return name;
                     }
@@ -307,6 +357,65 @@ public final class HestiaHelper {
             return "device " + id + " (gone)";
         } catch (RuntimeException e) {
             return "device " + id + " (" + e.getClass().getSimpleName() + ")";
+        }
+    }
+
+    /** Direct playback capabilities for media at 48 kHz. */
+    public static String compressedAudioSummary(Activity activity) {
+        if (Build.VERSION.SDK_INT < 29) {
+            return "Direct audio capability queries require Android 10 or newer.";
+        }
+
+        AudioAttributes attributes = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build();
+        StringBuilder out = new StringBuilder();
+        if (Build.VERSION.SDK_INT >= 33) {
+            AudioManager manager = activity.getSystemService(AudioManager.class);
+            if (manager != null) {
+                try {
+                    Set<String> routes = new LinkedHashSet<>();
+                    for (AudioDeviceInfo device : manager.getAudioDevicesForAttributes(attributes)) {
+                        routes.add(audioDeviceKind(device.getType()));
+                    }
+                    if (!routes.isEmpty()) {
+                        out.append("Media route: ").append(String.join(", ", routes)).append('\n');
+                    }
+                } catch (RuntimeException ex) {
+                    out.append("Media route: unavailable\n");
+                }
+            }
+        } else {
+            out.append("Android checks all available outputs on this version.\n");
+        }
+        int surround = AudioFormat.CHANNEL_OUT_5POINT1;
+        out.append("AC-3 5.1: ").append(directAudioMode(attributes, AudioFormat.ENCODING_AC3, surround)).append('\n');
+        out.append("E-AC-3 5.1: ").append(directAudioMode(attributes, AudioFormat.ENCODING_E_AC3, surround)).append('\n');
+        out.append("E-AC-3 JOC 5.1: ").append(directAudioMode(attributes, AudioFormat.ENCODING_E_AC3_JOC, surround));
+        return out.toString();
+    }
+
+    @SuppressWarnings("deprecation") // Android 10–12 expose only the boolean query.
+    private static String directAudioMode(AudioAttributes attributes, int encoding, int channelMask) {
+        try {
+            AudioFormat format = new AudioFormat.Builder()
+                    .setEncoding(encoding)
+                    .setSampleRate(48000)
+                    .setChannelMask(channelMask)
+                    .build();
+            if (Build.VERSION.SDK_INT >= 33) {
+                int support = AudioManager.getDirectPlaybackSupport(format, attributes);
+                boolean bitstream = (support & AudioManager.DIRECT_PLAYBACK_BITSTREAM_SUPPORTED) != 0;
+                boolean offload = (support & AudioManager.DIRECT_PLAYBACK_OFFLOAD_SUPPORTED) != 0;
+                if (bitstream && offload) {
+                    return "bitstream and offload";
+                }
+                return bitstream ? "bitstream" : offload ? "offload" : "unsupported";
+            }
+            return AudioTrack.isDirectPlaybackSupported(format, attributes) ? "direct playback" : "unsupported";
+        } catch (RuntimeException ex) {
+            return "query failed (" + ex.getClass().getSimpleName() + ")";
         }
     }
 
