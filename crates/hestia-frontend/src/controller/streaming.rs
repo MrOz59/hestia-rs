@@ -574,6 +574,11 @@ impl SessionListener for Listener {
                     }
                 });
             }
+            StreamEvent::DolbyVisionMetadata => {
+                let message = "received in-band Dolby Vision Profile 8.1 metadata";
+                info!("{message}");
+                report::lock(&self.report).event(message);
+            }
             StreamEvent::Hdr10PlusMetadata => {
                 info!("received in-band HDR10+ dynamic metadata");
                 report::lock(&self.report).event("received in-band HDR10+ dynamic metadata");
@@ -641,6 +646,14 @@ impl Controller {
         let mut config = launched.stream_config(&formats).map_err(|e| e.to_string())?;
         let requested = launched.settings.video_range;
         config.hevc_hdr10plus = requested == VideoRange::Hdr10Plus && video.hevc_hdr10plus;
+        config.hevc_dolby_vision = requested == VideoRange::DolbyVision && video.hevc_dolby_vision;
+        if requested == VideoRange::DolbyVision {
+            report::lock(&session_report).field(
+                "Launch",
+                "device Dolby Vision Profile 8.1 support",
+                video.hevc_dolby_vision,
+            );
+        }
         let hdr = Arc::new(Mutex::new(HdrStatus {
             requested,
             ..Default::default()
