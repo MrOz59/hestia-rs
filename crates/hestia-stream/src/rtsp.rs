@@ -30,6 +30,7 @@ pub enum RtspError {
     Malformed(&'static str),
     Crypto,
     NoCommonVideoFormat,
+    MediaEncryptionUnavailable,
     Io(String),
     Status { request: &'static str, code: u16 },
 }
@@ -40,6 +41,9 @@ impl fmt::Display for RtspError {
             Self::Malformed(what) => write!(f, "malformed RTSP message: {what}"),
             Self::Crypto => f.write_str("RTSP decryption failed"),
             Self::NoCommonVideoFormat => f.write_str("no video format supported by both the host and the decoder"),
+            Self::MediaEncryptionUnavailable => {
+                f.write_str("the host must support encryption for both video and audio")
+            }
             Self::Io(e) => write!(f, "RTSP connection failed: {e}"),
             Self::Status { request, code } => write!(f, "RTSP {request} failed with status {code}"),
         }
@@ -284,6 +288,7 @@ pub struct HandshakeConfig {
     pub packet_size: u32,
     pub formats: Vec<VideoFormat>,
     pub hdr10plus_codecs: Vec<crate::sink::VideoCodec>,
+    pub require_encrypted_media: bool,
     pub hevc_dolby_vision: bool,
     pub hdr_game_peak_nits: Option<u16>,
     pub audio_channels: u8,
@@ -435,6 +440,19 @@ fn ping_payload(msg: &Message) -> Option<[u8; 16]> {
     p.try_into().ok()
 }
 
+fn negotiate_encryption(host: &HostSdp, require_media: bool) -> Result<u32, RtspError> {
+    const MEDIA: u32 = sdp::SS_ENC_VIDEO | sdp::SS_ENC_AUDIO;
+    let supported = host.encryption_supported();
+    // Older Sunshine-family hosts may request audio encryption without
+    // including it in the supported mask.
+    let requested_audio = host.encryption_requested() & sdp::SS_ENC_AUDIO;
+    let enabled = (supported & (sdp::SS_ENC_CONTROL_V2 | MEDIA)) | requested_audio;
+    if require_media && enabled & MEDIA != MEDIA {
+        return Err(RtspError::MediaEncryptionUnavailable);
+    }
+    Ok(enabled)
+}
+
 /// Runs the full handshake.
 pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
     let url = &cfg.session_url;
@@ -492,20 +510,7 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
     let audio_format = if high_quality_audio { high_audio } else { normal_audio }
         .ok_or(RtspError::Malformed("host offered no usable audio layout"))?;
 
-    // Encryption: control V2 whenever supported; video/audio only when the
-    // host insists (we don't opt in on our own on a LAN).
-    let supported = host_sdp.encryption_supported();
-    let requested = host_sdp.encryption_requested();
-    let mut encryption = 0;
-    if supported & sdp::SS_ENC_CONTROL_V2 != 0 {
-        encryption |= sdp::SS_ENC_CONTROL_V2;
-    }
-    if requested & sdp::SS_ENC_VIDEO != 0 && supported & sdp::SS_ENC_VIDEO != 0 {
-        encryption |= sdp::SS_ENC_VIDEO;
-    }
-    if requested & sdp::SS_ENC_AUDIO != 0 {
-        encryption |= sdp::SS_ENC_AUDIO;
-    }
+    let encryption = negotiate_encryption(&host_sdp, cfg.require_encrypted_media)?;
 
     let setup = |client: &mut RtspClient, stream: &str| {
         client.transact(
@@ -643,6 +648,34 @@ mod tests {
         let u = SessionUrl::parse("rtsp://[::]:48010", "fd00::20").unwrap();
         assert_eq!((u.host.as_str(), u.port), ("fd00::20", 48010));
         assert!(SessionUrl::parse("http://x", "x").is_err());
+    }
+
+    #[test]
+    fn prefer_advertised_media_encryption_and_require_it_when_enabled() {
+        let modern = HostSdp::new(
+            "a=x-ss-general.encryptionSupported:7
+a=x-ss-general.encryptionRequested:1
+",
+        );
+        assert_eq!(negotiate_encryption(&modern, false), Ok(7));
+        assert_eq!(negotiate_encryption(&modern, true), Ok(7));
+
+        let legacy = HostSdp::new(
+            "a=x-ss-general.encryptionSupported:1
+a=x-ss-general.encryptionRequested:5
+",
+        );
+        assert_eq!(negotiate_encryption(&legacy, false), Ok(5));
+        assert_eq!(
+            negotiate_encryption(&legacy, true),
+            Err(RtspError::MediaEncryptionUnavailable)
+        );
+
+        let unknown = HostSdp::new(
+            "a=x-ss-general.encryptionSupported:9
+",
+        );
+        assert_eq!(negotiate_encryption(&unknown, false), Ok(1));
     }
 
     #[test]

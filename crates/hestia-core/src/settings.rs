@@ -236,6 +236,8 @@ pub struct StreamSettings {
     pub hdr_game_mapping: bool,
     pub audio: AudioLayout,
     pub play_audio_on_host: bool,
+    /// Require the host to encrypt both video and audio before starting.
+    pub require_encrypted_media: bool,
     /// Apollo/Hermes: stream from a virtual display matching this client.
     pub virtual_display: bool,
     /// Desktop scale in percent (Hermes `scale_factor` feature).
@@ -304,6 +306,7 @@ impl Default for StreamSettings {
             hdr_game_mapping: true,
             audio: AudioLayout::Stereo,
             play_audio_on_host: false,
+            require_encrypted_media: false,
             virtual_display: true,
             scale_factor: 100,
             launch_mode: LaunchMode::Normal,

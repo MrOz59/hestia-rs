@@ -61,6 +61,7 @@ impl StreamSession {
             packet_size: config.packet_size,
             formats: config.video_formats.clone(),
             hdr10plus_codecs: config.hdr10plus_codecs.clone(),
+            require_encrypted_media: config.require_encrypted_media,
             hevc_dolby_vision: config.hevc_dolby_vision,
             hdr_game_peak_nits: config.hdr_game_peak_nits,
             audio_channels: config.audio_channels,
@@ -407,6 +408,7 @@ mod tests {
                 yuv444: false,
             }],
             hdr10plus_codecs: Vec::new(),
+            require_encrypted_media: false,
             hevc_dolby_vision: false,
             hdr_game_peak_nits: None,
             audio_channels: 2,
@@ -552,6 +554,27 @@ mod tests {
                 .any(|(t, p)| *t == crate::control::PT_INPUT && p.len() == 14),
             "keyboard input arrives decrypted"
         );
+    }
+
+    #[test]
+    fn strict_media_policy_accepts_authenticated_video_datagrams() {
+        let key = [9; 16];
+        let frame = frame(0, 3000);
+        let packet_size = (StreamConfig::LAN_PACKET_SIZE - sdp::ENC_VIDEO_HEADER_LEN) as usize;
+        let host = MockHost::start_protected_video(key, vec![frame.clone()], packet_size);
+        let mut config = test_config(&host, key);
+        config.require_encrypted_media = true;
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let events = Arc::new(Events(Mutex::new(Vec::new())));
+        let session = StreamSession::start(config, Box::new(Collect(got.clone())), Box::new(NoAudio), events)
+            .expect("host supports media encryption");
+        assert_eq!(session.negotiated().encryption_enabled, 7);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while got.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "authenticated frame did not arrive");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got.lock().unwrap()[0].data, frame);
     }
 
     #[test]

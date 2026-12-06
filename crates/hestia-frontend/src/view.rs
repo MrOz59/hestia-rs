@@ -225,6 +225,7 @@ pub fn settings_form(s: &StreamSettings, native: Option<(u32, u32, u32)>) -> Set
         hdr_game_mapping: s.hdr_game_mapping,
         virtual_display: s.virtual_display,
         host_audio: s.play_audio_on_host,
+        require_encrypted_media: s.require_encrypted_media,
         gamescope: s.launch_mode == LaunchMode::Gamescope,
         optimize: s.optimize_game_settings,
         clipboard: s.clipboard_sync,
@@ -283,6 +284,7 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
         hdr_game_mapping: form.hdr_game_mapping,
         virtual_display: form.virtual_display,
         play_audio_on_host: form.host_audio,
+        require_encrypted_media: form.require_encrypted_media,
         launch_mode: if form.gamescope {
             LaunchMode::Gamescope
         } else {
