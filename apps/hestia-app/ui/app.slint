@@ -189,6 +189,7 @@ export component AppWindow inherits Window {
     callback tools-open-web-ui();
     callback tools-host-report();
     callback tools-check-hdr(int);
+    callback tools-test-media-route();
     callback tools-refresh();
     callback tools-recover-display();
     callback tools-run-command(int);
@@ -789,6 +790,7 @@ export component AppWindow inherits Window {
             check-hdr(mode) => {
                 root.tools-check-hdr(mode);
             }
+            test-media-route => { root.tools-test-media-route(); }
             refresh => {
                 root.tools-refresh();
             }

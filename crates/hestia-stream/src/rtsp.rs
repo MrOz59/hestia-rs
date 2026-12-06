@@ -75,6 +75,21 @@ pub struct SessionUrl {
 }
 
 impl SessionUrl {
+    /// Reuse the paired HTTPS peer when the response refers to the paired
+    /// hostname (including an empty or wildcard authority). An explicit
+    /// alternate media endpoint in the authenticated response takes priority.
+    pub fn use_authenticated_peer(&mut self, paired_host: &str, peer: SocketAddr) {
+        let paired_host = paired_host.trim_matches(['[', ']']).trim_end_matches('.');
+        let session_host = self.host.trim_matches(['[', ']']).trim_end_matches('.');
+        if !session_host.eq_ignore_ascii_case(paired_host) {
+            return;
+        }
+        self.host = match peer {
+            SocketAddr::V6(addr) if addr.scope_id() != 0 => format!("{}%{}", addr.ip(), addr.scope_id()),
+            _ => peer.ip().to_string(),
+        };
+    }
+
     /// Parses `rtsp://host:port` / `rtspenc://host:port`. An empty URL (very
     /// old hosts) falls back to the given host and the default port.
     pub fn parse(url: &str, fallback_host: &str) -> Result<Self, RtspError> {
@@ -307,6 +322,8 @@ pub struct HandshakeConfig {
 #[derive(Debug, Clone)]
 pub struct Negotiated {
     pub remote: SocketAddr,
+    /// Source address selected by the RTSP PLAY connection.
+    pub local: Option<SocketAddr>,
     pub audio_port: u16,
     pub video_port: u16,
     pub control_port: u16,
@@ -335,12 +352,24 @@ impl Negotiated {
     }
 }
 
+pub(crate) fn media_source(mut local: SocketAddr, remote: SocketAddr) -> SocketAddr {
+    local.set_port(0);
+    if let (SocketAddr::V6(local), SocketAddr::V6(remote)) = (&mut local, remote)
+        && local.scope_id() == 0
+        && local.ip().is_unicast_link_local()
+    {
+        local.set_scope_id(remote.scope_id());
+    }
+    local
+}
+
 struct RtspClient {
     remote: SocketAddr,
     host_header: String,
     cipher: Option<RtspCipher>,
     seq: u32,
     session: Option<String>,
+    local: Option<SocketAddr>,
 }
 
 impl RtspClient {
@@ -426,6 +455,7 @@ impl RtspClient {
             && let Ok(local) = stream.local_addr()
         {
             info!("RTSP PLAY completed from {local} to {}", self.remote);
+            self.local = Some(local);
         }
         Ok(response)
     }
@@ -559,6 +589,7 @@ pub(crate) fn handshake_with_decoder(
         cipher: url.encrypted.then(|| RtspCipher::new(&cfg.remote_input_key)),
         seq: 1,
         session: None,
+        local: None,
     };
     info!(
         "RTSP handshake with {remote} ({})",
@@ -610,8 +641,9 @@ pub(crate) fn handshake_with_decoder(
     let control = setup(&mut client, "streamid=control/13/0")?;
 
     let packet_size = cfg.packet_size - cfg.packet_size % 16;
-    let negotiated = Negotiated {
+    let mut negotiated = Negotiated {
         remote,
+        local: None,
         audio_port: server_port(&audio).unwrap_or(48000),
         video_port: server_port(&video).unwrap_or(47998),
         control_port: server_port(&control).unwrap_or_else(|| {
@@ -692,6 +724,7 @@ pub(crate) fn handshake_with_decoder(
     });
     client.transact("ANNOUNCE", "streamid=control/13/0", vec![], Some(announce.into_bytes()))?;
     client.transact("PLAY", "/", vec![], None)?;
+    negotiated.local = client.local;
 
     info!(
         "RTSP done: video {:?} on {}, audio {} ch on {}, control on {}, encryption {:#x}",
@@ -857,6 +890,32 @@ mod tests {
             negotiate_encryption(&inconsistent, HostRequirements, false),
             Err(RtspError::HostMediaEncryptionIncompatible)
         );
+    }
+
+    #[test]
+    fn keep_the_authenticated_route_for_the_paired_authority() {
+        let peer = "[fe80::1%7]:47984".parse().unwrap();
+        for url in ["", "rtspenc://[::]:48010", "rtspenc://home.example:48010"] {
+            let mut session = SessionUrl::parse(url, "Home.Example.").unwrap();
+            session.use_authenticated_peer("Home.Example.", peer);
+            assert_eq!(session.host, "fe80::1%7");
+            assert_eq!(session.port, 48010);
+            assert_eq!(session.raw, url);
+        }
+        let mut session = SessionUrl::parse("rtspenc://other.example:48011", "home.example").unwrap();
+        session.use_authenticated_peer("home.example", peer);
+        assert_eq!(session.host, "other.example");
+        assert_eq!(session.port, 48011);
+    }
+
+    #[test]
+    fn source_binding_uses_an_ephemeral_port_and_keeps_link_scope() {
+        let local = "[fe80::1]:50000".parse().unwrap();
+        let remote = "[fe80::2%7]:47998".parse().unwrap();
+        assert_eq!(media_source(local, remote), "[fe80::1%7]:0".parse().unwrap());
+        let local = "127.0.0.1:50000".parse().unwrap();
+        let remote = "127.0.0.2:47998".parse().unwrap();
+        assert_eq!(media_source(local, remote), "127.0.0.1:0".parse().unwrap());
     }
 
     #[test]

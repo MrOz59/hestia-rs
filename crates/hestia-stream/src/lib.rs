@@ -25,6 +25,7 @@ pub mod dolby_vision;
 pub mod enet;
 pub mod fec;
 pub mod input;
+pub mod media_probe;
 #[cfg(test)]
 mod mock_host;
 pub mod qos;
