@@ -645,7 +645,7 @@ impl Controller {
         let (decoder, formats) = video.decoder;
         let mut config = launched.stream_config(&formats).map_err(|e| e.to_string())?;
         let requested = launched.settings.video_range;
-        if requested == VideoRange::Hdr10Plus {
+        if matches!(requested, VideoRange::Hdr10Plus | VideoRange::DolbyVision) {
             config.hdr10plus_codecs = video.hdr10plus_codecs.clone();
         }
         config.hevc_dolby_vision = requested == VideoRange::DolbyVision && video.hevc_dolby_vision;

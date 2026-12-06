@@ -30,6 +30,7 @@ pub enum RtspError {
     Malformed(&'static str),
     Crypto,
     NoCommonVideoFormat,
+    VideoDecoder(String),
     Io(String),
     Status { request: &'static str, code: u16 },
 }
@@ -40,6 +41,7 @@ impl fmt::Display for RtspError {
             Self::Malformed(what) => write!(f, "malformed RTSP message: {what}"),
             Self::Crypto => f.write_str("RTSP decryption failed"),
             Self::NoCommonVideoFormat => f.write_str("no video format supported by both the host and the decoder"),
+            Self::VideoDecoder(e) => write!(f, "none of the common video formats could initialize: {e}"),
             Self::Io(e) => write!(f, "RTSP connection failed: {e}"),
             Self::Status { request, code } => write!(f, "RTSP {request} failed with status {code}"),
         }
@@ -435,8 +437,61 @@ fn ping_payload(msg: &Message) -> Option<[u8; 16]> {
     p.try_into().ok()
 }
 
+fn select_video(
+    cfg: &HandshakeConfig,
+    host: &HostSdp,
+    mut prepare: impl FnMut(VideoFormat, bool) -> Result<(), String>,
+) -> Result<(VideoFormat, bool, bool), RtspError> {
+    let dolby = cfg
+        .hevc_dolby_vision
+        .then(|| host.negotiate_dolby_vision(&cfg.formats, cfg.server_codec_modes))
+        .flatten();
+    let hdr10plus = cfg.formats.iter().filter_map(|format| {
+        host.negotiate_hdr10plus(
+            std::slice::from_ref(format),
+            cfg.server_codec_modes,
+            &cfg.hdr10plus_codecs,
+        )
+    });
+    let base = cfg
+        .formats
+        .iter()
+        .filter_map(|format| host.negotiate_video(std::slice::from_ref(format), cfg.server_codec_modes));
+    let mut rejected = Vec::new();
+    let mut last_error = RtspError::NoCommonVideoFormat;
+    for (format, hdr10plus, dolby) in dolby
+        .into_iter()
+        .map(|format| (format, false, true))
+        .chain(hdr10plus.map(|format| (format, true, false)))
+        .chain(base.map(|format| (format, false, false)))
+    {
+        // Main 10 and HDR10+ use the same decoder setup. Dolby Vision may
+        // select a separate decoder, so its HEVC base remains eligible.
+        if rejected.contains(&(format, dolby)) {
+            continue;
+        }
+        match prepare(format, dolby) {
+            Ok(()) => return Ok((format, hdr10plus, dolby)),
+            Err(e) => {
+                warn!("Could not initialize {format:?}: {e}. Trying the next video format.");
+                rejected.push((format, dolby));
+                last_error = RtspError::VideoDecoder(e);
+            }
+        }
+    }
+    Err(last_error)
+}
+
 /// Runs the full handshake.
 pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
+    handshake_with_decoder(cfg, |_, _| Ok(()))
+}
+
+/// Lets a sink try the offered video formats before committing to the stream.
+pub(crate) fn handshake_with_decoder(
+    cfg: &HandshakeConfig,
+    prepare: impl FnMut(VideoFormat, bool) -> Result<(), String>,
+) -> Result<Negotiated, RtspError> {
     let url = &cfg.session_url;
     let remote = (url.host.as_str(), url.port)
         .to_socket_addrs()?
@@ -475,18 +530,7 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
         None,
     )?;
     let host_sdp = HostSdp::new(String::from_utf8_lossy(&describe.body).into_owned());
-    let dolby_vision_format = cfg
-        .hevc_dolby_vision
-        .then(|| host_sdp.negotiate_dolby_vision(&cfg.formats, cfg.server_codec_modes))
-        .flatten();
-    let hdr10plus_format = dolby_vision_format
-        .is_none()
-        .then(|| host_sdp.negotiate_hdr10plus(&cfg.formats, cfg.server_codec_modes, &cfg.hdr10plus_codecs))
-        .flatten();
-    let video_format = dolby_vision_format
-        .or(hdr10plus_format)
-        .or_else(|| host_sdp.negotiate_video(&cfg.formats, cfg.server_codec_modes))
-        .ok_or(RtspError::NoCommonVideoFormat)?;
+    let (video_format, hdr10plus, hevc_dolby_vision) = select_video(cfg, &host_sdp, prepare)?;
     let (normal_audio, high_audio) = host_sdp.opus_configs(cfg.audio_channels);
     let high_quality_audio = cfg.bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
     let audio_format = if high_quality_audio { high_audio } else { normal_audio }
@@ -547,8 +591,8 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(0),
         video_format,
-        hdr10plus: hdr10plus_format.is_some(),
-        hevc_dolby_vision: dolby_vision_format.is_some(),
+        hdr10plus,
+        hevc_dolby_vision,
         audio_format,
         audio_packet_duration_ms: 5,
         encryption_enabled: encryption,
@@ -630,6 +674,97 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const AV1_HDR: VideoFormat = VideoFormat {
+        codec: crate::sink::VideoCodec::Av1,
+        ten_bit: true,
+        yuv444: false,
+    };
+    const HEVC_HDR: VideoFormat = VideoFormat {
+        codec: crate::sink::VideoCodec::Hevc,
+        ..AV1_HDR
+    };
+    const SDR: VideoFormat = VideoFormat {
+        codec: crate::sink::VideoCodec::H264,
+        ten_bit: false,
+        yuv444: false,
+    };
+
+    fn fallback_offer() -> HandshakeConfig {
+        HandshakeConfig {
+            session_url: SessionUrl::parse("", "localhost").unwrap(),
+            server_codec_modes: u32::MAX,
+            remote_input_key: [0; 16],
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_kbps: 15000,
+            packet_size: 1024,
+            formats: vec![AV1_HDR, HEVC_HDR, SDR],
+            hdr10plus_codecs: vec![AV1_HDR.codec, HEVC_HDR.codec],
+            hevc_dolby_vision: false,
+            hdr_game_peak_nits: None,
+            audio_channels: 2,
+            audio_channel_mask: 3,
+            streaming_remotely: false,
+        }
+    }
+
+    #[test]
+    fn decoder_rejection_keeps_hdr10plus_on_the_other_codec_when_possible() {
+        let cfg = fallback_offer();
+        let host = HostSdp::new(concat!(
+            "a=rtpmap:98 AV1/90000
+",
+            "sprop-parameter-sets=AAAAAU
+",
+            "a=x-hermes-video[0].av1Hdr10Plus:1
+",
+            "a=x-hermes-video[0].hdr10plus:1
+",
+        ));
+        let mut tried = Vec::new();
+        let selected = select_video(&cfg, &host, |format, dolby| {
+            tried.push((format, dolby));
+            if format == AV1_HDR {
+                Err("decoder rejected AV1".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(selected, Ok((HEVC_HDR, true, false)));
+        assert_eq!(tried, [(AV1_HDR, false), (HEVC_HDR, false)]);
+    }
+
+    #[test]
+    fn decoder_fallback_tries_base_hdr_before_sdr_and_does_not_repeat_a_decoder() {
+        let cfg = fallback_offer();
+        let host = HostSdp::new(concat!(
+            "a=rtpmap:98 AV1/90000
+",
+            "sprop-parameter-sets=AAAAAU
+",
+            "a=x-hermes-video[0].av1Hdr10Plus:1
+",
+        ));
+        let fallback = |wanted| {
+            let mut tried = Vec::new();
+            let selected = select_video(&cfg, &host, |format, _| {
+                tried.push(format);
+                if format == wanted {
+                    Ok(())
+                } else {
+                    Err("decoder rejected format".into())
+                }
+            });
+            (selected, tried)
+        };
+        assert_eq!(
+            fallback(HEVC_HDR),
+            (Ok((HEVC_HDR, false, false)), vec![AV1_HDR, HEVC_HDR])
+        );
+        assert_eq!(fallback(SDR), (Ok((SDR, false, false)), vec![AV1_HDR, HEVC_HDR, SDR]));
+    }
 
     #[test]
     fn session_urls() {
