@@ -657,16 +657,19 @@ impl Controller {
             );
         }
         #[cfg(target_os = "android")]
-        if launched.request.hdr && requested == VideoRange::Hdr {
-            if launched.settings.hdr_game_mapping {
+        if launched.request.hdr && launched.settings.hdr_game_mapping {
+            let status = if requested == VideoRange::Hdr {
                 config.hdr_game_peak_nits = crate::platform::hdr_display_peak_nits();
-            }
-            let status = match (launched.settings.hdr_game_mapping, config.hdr_game_peak_nits) {
-                (false, _) => "off".into(),
-                (true, Some(peak)) => format!("{peak} nits available for the host"),
-                (true, None) => "display peak unavailable".into(),
+                match config.hdr_game_peak_nits {
+                    Some(peak) => format!("{peak} nits available for the host"),
+                    None => "display peak unavailable".into(),
+                }
+            } else {
+                "requires standard HDR".into()
             };
             report::lock(&session_report).field("Launch", "HDR10 game tone mapping", status);
+        } else if launched.request.hdr && requested == VideoRange::Hdr {
+            report::lock(&session_report).field("Launch", "HDR10 game tone mapping", "off");
         }
         let hdr = Arc::new(Mutex::new(HdrStatus {
             requested,

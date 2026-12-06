@@ -203,6 +203,8 @@ pub struct MediaCodecDecoder {
     failures: u32,
     /// The Realtek HEVC Main 10 decoder has used its one plain-settings attempt.
     plain_realtek_hdr: bool,
+    /// One restart on the HDR surface before treating AV1 as unusable.
+    restarted_av1_hdr: bool,
     /// Recent times the codec refused input for `INPUT_WAIT`.
     input_stalls: VecDeque<Instant>,
     /// Nothing left to try: every decode reports this.
@@ -259,6 +261,7 @@ impl MediaCodecDecoder {
             last_input: None,
             failures: 0,
             plain_realtek_hdr: false,
+            restarted_av1_hdr: false,
             input_stalls: VecDeque::new(),
             fatal: None,
             stats: None,
@@ -564,6 +567,23 @@ impl MediaCodecDecoder {
             && let Some(output) = &self.gpu_output
         {
             output.retire();
+        }
+        if self
+            .config
+            .is_some_and(|(format, _, _, _)| format.codec == VideoCodec::Av1 && format.ten_bit)
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.output == Output::Direct)
+        {
+            if self.restarted_av1_hdr {
+                return self.start_output(&[], why);
+            }
+            // Only the Direct surface supports AV1 Main 10. Reopen the
+            // codec so it can accept the recovery keyframe.
+            self.restarted_av1_hdr = true;
+            info!("Restarting MediaCodec AV1 Main 10 Direct output");
+            return self.start_output(&[Output::Direct], why);
         }
         let gpu = self.gpu_output.as_ref().is_some_and(|output| output.available());
         let outputs: &[_] = match self.running.as_ref().map(|r| r.output) {
@@ -1067,6 +1087,7 @@ impl FrameDecoder for MediaCodecDecoder {
         self.config = Some((format, width, height, fps));
         self.fatal = None;
         self.plain_realtek_hdr = false;
+        self.restarted_av1_hdr = false;
         let gpu = self.gpu_output.as_ref().is_some_and(|output| output.available());
         let outputs: &[_] = match (crate::direct_video::wanted(), gpu) {
             (true, true) => &[Output::Direct, Output::Gpu, Output::Images, Output::Buffers],
