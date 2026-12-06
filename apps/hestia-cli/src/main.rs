@@ -100,6 +100,16 @@ enum Command {
         #[arg(long)]
         audio: bool,
     },
+    /// Test UDP media bandwidth on a paired Hermes host without launching a game.
+    NetworkTest {
+        host: String,
+        /// Target wire bitrate in kbps (defaults to this host's stream setting).
+        #[arg(long)]
+        bitrate: Option<u32>,
+        /// UDP payload size. Use 1392 to test the larger direct-LAN packets.
+        #[arg(long, default_value_t = 1024)]
+        packet_size: u32,
+    },
     /// Quit the app running on the host.
     Quit { host: String },
     /// Hermes: print the diagnostics document.
@@ -382,6 +392,34 @@ fn run(cli: Cli) -> Result<()> {
                     println!("Clipboard set ({} bytes).", text.len());
                 }
                 None => print!("{}", client.with_api(&id, |api| api.clipboard())??),
+            }
+        }
+        Command::NetworkTest {
+            host,
+            bitrate,
+            packet_size,
+        } => {
+            let id = resolve(&client, &host)?.id;
+            let bitrate = bitrate.unwrap_or_else(|| client.settings_for_host(&id).0.bitrate_kbps);
+            let result = client.test_media_route(&id, bitrate, packet_size)?;
+            println!(
+                "IPv{} UDP, {}-byte payloads, first authenticated reply in {:.1} ms",
+                if result.ipv6 { 6 } else { 4 },
+                result.packet_size,
+                result.first_reply_ms
+            );
+            for sample in result.samples {
+                println!(
+                    "{:.1} Mbps tested · {:.1} Mbps received · {:.1}% lost · {:.1} ms p95 delay variation",
+                    f64::from(sample.offered_kbps) / 1000.0,
+                    f64::from(sample.received_kbps) / 1000.0,
+                    sample.lost_percent,
+                    sample.delay_variation_p95_ms
+                );
+            }
+            match result.suggested_kbps() {
+                Some(kbps) => println!("Suggested starting stream bitrate {:.1} Mbps", f64::from(kbps) / 1000.0),
+                None => println!("No tested bitrate stayed within the media loss and delay limits."),
             }
         }
         Command::HostReport { host, output } => {

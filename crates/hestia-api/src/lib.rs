@@ -57,6 +57,27 @@ pub struct HestiaApi<'a> {
     client: &'a NvHttpClient,
 }
 
+fn decode_response<T: DeserializeOwned>(response: hestia_nvhttp::http::Response) -> Result<T> {
+    if !response.is_success() {
+        let body: types::ErrorEnvelope = serde_json::from_slice(&response.body).unwrap_or_default();
+        return Err(ApiError::Host {
+            status: response.status,
+            code: body.error.code,
+            message: body.error.message,
+        });
+    }
+    Ok(serde_json::from_slice(&response.body)?)
+}
+
+/// The key is deliberately excluded from Debug output.
+#[derive(serde::Deserialize)]
+pub struct MediaProbeOffer {
+    pub port: u16,
+    pub key: String,
+    pub packets: [u32; 3],
+    pub interval_ms: u64,
+}
+
 impl<'a> HestiaApi<'a> {
     pub fn new(client: &'a NvHttpClient) -> Self {
         Self { client }
@@ -64,15 +85,7 @@ impl<'a> HestiaApi<'a> {
 
     fn call<T: DeserializeOwned>(&self, request: Request<'_>, timeout: Duration) -> Result<T> {
         let response = self.client.https_request(self.client.api_port(), &request, timeout)?;
-        if !response.is_success() {
-            let body: types::ErrorEnvelope = serde_json::from_slice(&response.body).unwrap_or_default();
-            return Err(ApiError::Host {
-                status: response.status,
-                code: body.error.code,
-                message: body.error.message,
-            });
-        }
-        Ok(serde_json::from_slice(&response.body)?)
+        decode_response(response)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str, timeout: Duration) -> Result<T> {
@@ -89,6 +102,26 @@ impl<'a> HestiaApi<'a> {
     fn post_ok<B: Serialize>(&self, path: &str, body: &B, timeout: Duration) -> Result<()> {
         let value: serde_json::Value = self.post(path, body, timeout)?;
         ensure_ok(&value)
+    }
+
+    /// Open a short authenticated UDP media probe without starting an app.
+    pub fn start_media_probe(
+        &self,
+        bitrate_kbps: u32,
+        packet_size: u32,
+    ) -> Result<(std::net::SocketAddr, MediaProbeOffer)> {
+        let body =
+            serde_json::to_vec(&serde_json::json!({ "bitrate_kbps": bitrate_kbps, "packet_size": packet_size }))?;
+        let target = format!("{BASE}/stream/probe");
+        let (response, peer) = self.client.https_request_with_peer(
+            self.client.api_port(),
+            &Request::post_json(&target, &body),
+            DEFAULT_TIMEOUT,
+        )?;
+        let offer: MediaProbeOffer = decode_response(response)?;
+        let mut peer = peer.ok_or_else(|| ApiError::Rejected("paired HTTPS peer address is unavailable".into()))?;
+        peer.set_port(offer.port);
+        Ok((peer, offer))
     }
 
     /// Probes the host. Plain GameStream hosts answer 404 here
