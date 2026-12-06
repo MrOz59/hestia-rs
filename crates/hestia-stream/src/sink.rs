@@ -78,6 +78,18 @@ impl fmt::Debug for KeyframeRequester {
 pub trait VideoSink: Send {
     /// Called before setup with the negotiated HEVC metadata mode.
     fn set_hevc_dolby_vision(&mut self, _enabled: bool) {}
+    /// Optionally initialize a decoder before RTSP commits to its format.
+    /// Errors reject this candidate and leave the sink available for another.
+    fn prepare_format(
+        &mut self,
+        _format: VideoFormat,
+        _width: u32,
+        _height: u32,
+        _fps: u32,
+        _hevc_dolby_vision: bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn setup(&mut self, format: VideoFormat, width: u32, height: u32, fps: u32) -> Result<(), String>;
     /// Called once before `setup` with a handle for asynchronous IDR requests.
     fn attach_keyframe_requester(&mut self, _requester: KeyframeRequester) {}
