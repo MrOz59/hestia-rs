@@ -608,13 +608,12 @@ pub(crate) fn handshake_with_decoder(
         None,
     )?;
     let host_sdp = HostSdp::new(String::from_utf8_lossy(&describe.body).into_owned());
+    let encryption = negotiate_encryption(&host_sdp, cfg.media_encryption, accelerated_video_encryption())?;
     let (video_format, hdr10plus, hevc_dolby_vision) = select_video(cfg, &host_sdp, prepare)?;
     let (normal_audio, high_audio) = host_sdp.opus_configs(cfg.audio_channels);
     let high_quality_audio = cfg.bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
     let audio_format = if high_quality_audio { high_audio } else { normal_audio }
         .ok_or(RtspError::Malformed("host offered no usable audio layout"))?;
-
-    let encryption = negotiate_encryption(&host_sdp, cfg.media_encryption, accelerated_video_encryption())?;
 
     let setup = |client: &mut RtspClient, stream: &str| {
         client.transact(
@@ -852,6 +851,18 @@ mod tests {
         HostSdp::new(format!(
             "a=x-ss-general.encryptionSupported:{supported}\na=x-ss-general.encryptionRequested:{required}\n",
         ))
+    }
+
+    #[test]
+    fn strict_policy_rejects_an_incompatible_host_before_decoder_preflight() {
+        let host = crate::mock_host::MockHost::stall_video([0; 16], Vec::new(), 1024);
+        let mut cfg = fallback_offer();
+        cfg.session_url = SessionUrl::parse(&format!("rtsp://{}", host.rtsp_addr), "localhost").unwrap();
+        cfg.media_encryption = MediaEncryptionPolicy::Require;
+        let result = handshake_with_decoder(&cfg, |_, _| {
+            panic!("decoder preflight ran before the encryption policy check");
+        });
+        assert!(matches!(result, Err(RtspError::MediaEncryptionUnavailable)));
     }
 
     #[test]
