@@ -44,6 +44,30 @@ pub use sink::{
     AudioFormat, AudioSink, EncodedFrame, KeyframeRequester, SubmitResult, VideoCodec, VideoFormat, VideoSink,
 };
 
+/// Client preference for optional GameStream media encryption.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaEncryptionPolicy {
+    #[default]
+    Automatic,
+    HostRequirements,
+    Prefer,
+    Require,
+}
+
+impl MediaEncryptionPolicy {
+    pub const ALL: [Self; 4] = [Self::Automatic, Self::HostRequirements, Self::Prefer, Self::Require];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::HostRequirements => "Host requirements only",
+            Self::Prefer => "Prefer encryption",
+            Self::Require => "Require encryption",
+        }
+    }
+}
+
 /// Everything needed to open the stream, taken from the launch request and
 /// the host's `/launch` answer.
 #[derive(Debug, Clone)]
@@ -61,7 +85,7 @@ pub struct StreamConfig {
     pub video_formats: Vec<VideoFormat>,
     /// Codecs whose selected decoder and target display support in-band HDR10+.
     pub hdr10plus_codecs: Vec<VideoCodec>,
-    pub require_encrypted_media: bool,
+    pub media_encryption: MediaEncryptionPolicy,
     pub hevc_dolby_vision: bool,
     pub hdr_game_peak_nits: Option<u16>,
     pub audio_channels: u8,

@@ -294,7 +294,7 @@ export component AppWindow inherits Window {
     in-out property <bool> cfg-hdr-game-mapping: true;
     in-out property <bool> cfg-virtual-display: true;
     in-out property <bool> cfg-host-audio;
-    in-out property <bool> cfg-require-encrypted-media;
+    in-out property <int> cfg-media-encryption;
     in-out property <bool> cfg-gamescope;
     in-out property <bool> cfg-optimize: true;
     in-out property <bool> cfg-clipboard;
@@ -833,7 +833,7 @@ export component AppWindow inherits Window {
             hdr-game-mapping <=> root.cfg-hdr-game-mapping;
             virtual-display <=> root.cfg-virtual-display;
             host-audio <=> root.cfg-host-audio;
-            require-encrypted-media <=> root.cfg-require-encrypted-media;
+            media-encryption <=> root.cfg-media-encryption;
             gamescope <=> root.cfg-gamescope;
             optimize <=> root.cfg-optimize;
             clipboard <=> root.cfg-clipboard;

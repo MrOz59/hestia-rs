@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use hestia_crypto::stream::{gcm_decrypt, gcm_encrypt};
 use log::{debug, info, warn};
 
+use crate::MediaEncryptionPolicy;
 use crate::sdp::{self, AnnounceParams, HostSdp};
 use crate::sink::{AudioFormat, VideoFormat};
 
@@ -31,6 +32,7 @@ pub enum RtspError {
     Crypto,
     NoCommonVideoFormat,
     MediaEncryptionUnavailable,
+    HostMediaEncryptionIncompatible,
     Io(String),
     Status { request: &'static str, code: u16 },
 }
@@ -43,6 +45,9 @@ impl fmt::Display for RtspError {
             Self::NoCommonVideoFormat => f.write_str("no video format supported by both the host and the decoder"),
             Self::MediaEncryptionUnavailable => {
                 f.write_str("the host must support encryption for both video and audio")
+            }
+            Self::HostMediaEncryptionIncompatible => {
+                f.write_str("the host requires a media encryption mode that it did not offer")
             }
             Self::Io(e) => write!(f, "RTSP connection failed: {e}"),
             Self::Status { request, code } => write!(f, "RTSP {request} failed with status {code}"),
@@ -288,7 +293,7 @@ pub struct HandshakeConfig {
     pub packet_size: u32,
     pub formats: Vec<VideoFormat>,
     pub hdr10plus_codecs: Vec<crate::sink::VideoCodec>,
-    pub require_encrypted_media: bool,
+    pub media_encryption: MediaEncryptionPolicy,
     pub hevc_dolby_vision: bool,
     pub hdr_game_peak_nits: Option<u16>,
     pub audio_channels: u8,
@@ -440,17 +445,41 @@ fn ping_payload(msg: &Message) -> Option<[u8; 16]> {
     p.try_into().ok()
 }
 
-fn negotiate_encryption(host: &HostSdp, require_media: bool) -> Result<u32, RtspError> {
+fn accelerated_video_encryption() -> bool {
+    // RustCrypto's bundled AES and GHASH versions enable hardware detection by
+    // default on x86. The current ARM builds use the portable backend.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return std::arch::is_x86_feature_detected!("aes") && std::arch::is_x86_feature_detected!("pclmulqdq");
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    false
+}
+
+fn negotiate_encryption(
+    host: &HostSdp,
+    policy: MediaEncryptionPolicy,
+    accelerated_video: bool,
+) -> Result<u32, RtspError> {
+    use MediaEncryptionPolicy::{Automatic, HostRequirements, Prefer, Require};
+
     const MEDIA: u32 = sdp::SS_ENC_VIDEO | sdp::SS_ENC_AUDIO;
     let supported = host.encryption_supported();
-    // Older Sunshine-family hosts may request audio encryption without
-    // including it in the supported mask.
-    let requested_audio = host.encryption_requested() & sdp::SS_ENC_AUDIO;
-    let enabled = (supported & (sdp::SS_ENC_CONTROL_V2 | MEDIA)) | requested_audio;
-    if require_media && enabled & MEDIA != MEDIA {
+    let required = host.encryption_requested() & MEDIA;
+    // Older Sunshine-family hosts may require audio through the legacy
+    // feature flag without including it in the supported mask.
+    let offered = supported | (required & sdp::SS_ENC_AUDIO);
+    if required & !offered != 0 {
+        return Err(RtspError::HostMediaEncryptionIncompatible);
+    }
+    let optional = match policy {
+        HostRequirements => 0,
+        Automatic if !accelerated_video => sdp::SS_ENC_AUDIO,
+        Automatic | Prefer | Require => MEDIA,
+    };
+    let media = offered & (required | optional);
+    if policy == Require && media != MEDIA {
         return Err(RtspError::MediaEncryptionUnavailable);
     }
-    Ok(enabled)
+    Ok((supported & sdp::SS_ENC_CONTROL_V2) | media)
 }
 
 /// Runs the full handshake.
@@ -510,7 +539,7 @@ pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
     let audio_format = if high_quality_audio { high_audio } else { normal_audio }
         .ok_or(RtspError::Malformed("host offered no usable audio layout"))?;
 
-    let encryption = negotiate_encryption(&host_sdp, cfg.require_encrypted_media)?;
+    let encryption = negotiate_encryption(&host_sdp, cfg.media_encryption, accelerated_video_encryption())?;
 
     let setup = |client: &mut RtspClient, stream: &str| {
         client.transact(
@@ -650,32 +679,48 @@ mod tests {
         assert!(SessionUrl::parse("http://x", "x").is_err());
     }
 
-    #[test]
-    fn prefer_advertised_media_encryption_and_require_it_when_enabled() {
-        let modern = HostSdp::new(
-            "a=x-ss-general.encryptionSupported:7
-a=x-ss-general.encryptionRequested:1
-",
-        );
-        assert_eq!(negotiate_encryption(&modern, false), Ok(7));
-        assert_eq!(negotiate_encryption(&modern, true), Ok(7));
+    fn encryption_offer(supported: u32, required: u32) -> HostSdp {
+        HostSdp::new(format!(
+            "a=x-ss-general.encryptionSupported:{supported}\na=x-ss-general.encryptionRequested:{required}\n",
+        ))
+    }
 
-        let legacy = HostSdp::new(
-            "a=x-ss-general.encryptionSupported:1
-a=x-ss-general.encryptionRequested:5
-",
-        );
-        assert_eq!(negotiate_encryption(&legacy, false), Ok(5));
+    #[test]
+    fn optional_media_encryption_respects_the_device_policy() {
+        use MediaEncryptionPolicy::*;
+        let host = encryption_offer(7, 1);
+        assert_eq!(negotiate_encryption(&host, HostRequirements, true), Ok(1));
+        assert_eq!(negotiate_encryption(&host, Automatic, false), Ok(5));
+        assert_eq!(negotiate_encryption(&host, Automatic, true), Ok(7));
+        assert_eq!(negotiate_encryption(&host, Prefer, false), Ok(7));
+        assert_eq!(negotiate_encryption(&host, Require, false), Ok(7));
+    }
+
+    #[test]
+    fn host_policy_overrides_preferences_and_strict_clients_reject_unavailable_media() {
+        use MediaEncryptionPolicy::*;
+        let mandatory = encryption_offer(7, 7);
+        for policy in MediaEncryptionPolicy::ALL {
+            assert_eq!(negotiate_encryption(&mandatory, policy, false), Ok(7));
+        }
+        let legacy = encryption_offer(1, 5);
+        assert_eq!(negotiate_encryption(&legacy, HostRequirements, false), Ok(5));
+        assert_eq!(negotiate_encryption(&legacy, Prefer, false), Ok(5));
         assert_eq!(
-            negotiate_encryption(&legacy, true),
+            negotiate_encryption(&legacy, Require, false),
             Err(RtspError::MediaEncryptionUnavailable)
         );
-
-        let unknown = HostSdp::new(
-            "a=x-ss-general.encryptionSupported:9
-",
+        let audio_only = encryption_offer(13, 1);
+        assert_eq!(negotiate_encryption(&audio_only, Prefer, true), Ok(5));
+        assert_eq!(
+            negotiate_encryption(&audio_only, Require, true),
+            Err(RtspError::MediaEncryptionUnavailable)
         );
-        assert_eq!(negotiate_encryption(&unknown, false), Ok(1));
+        let inconsistent = encryption_offer(5, 3);
+        assert_eq!(
+            negotiate_encryption(&inconsistent, HostRequirements, false),
+            Err(RtspError::HostMediaEncryptionIncompatible)
+        );
     }
 
     #[test]

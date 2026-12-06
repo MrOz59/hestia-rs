@@ -43,6 +43,7 @@ pub use hestia_api as api;
 pub use hestia_discovery as discovery;
 pub use hestia_nvhttp as nvhttp;
 pub use hestia_stream as stream;
+pub use hestia_stream::MediaEncryptionPolicy;
 pub use hostaddr::HostAddress;
 pub use presets::Preset;
 pub use settings::{
@@ -588,7 +589,7 @@ impl LaunchedSession {
                 StreamConfig::LAN_PACKET_SIZE
             },
             video_formats,
-            require_encrypted_media: self.settings.require_encrypted_media,
+            media_encryption: self.settings.media_encryption,
             hdr10plus_codecs: Vec::new(),
             hevc_dolby_vision: false,
             hdr_game_peak_nits: None,
@@ -1638,7 +1639,7 @@ pub fn add_stream_config_to_report(c: &hestia_stream::StreamConfig, decoder: &st
     r.field("Stream", "offered formats", format!("{:?}", c.video_formats));
     r.field("Stream", "packet size", c.packet_size);
     r.field("Stream", "remote (WAN)", c.streaming_remotely);
-    r.field("Stream", "require encrypted media", c.require_encrypted_media);
+    r.field("Stream", "media encryption policy", c.media_encryption.label());
 }
 
 /// Adds what the RTSP handshake settled on to a report.

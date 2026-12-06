@@ -61,7 +61,7 @@ impl StreamSession {
             packet_size: config.packet_size,
             formats: config.video_formats.clone(),
             hdr10plus_codecs: config.hdr10plus_codecs.clone(),
-            require_encrypted_media: config.require_encrypted_media,
+            media_encryption: config.media_encryption,
             hevc_dolby_vision: config.hevc_dolby_vision,
             hdr_game_peak_nits: config.hdr_game_peak_nits,
             audio_channels: config.audio_channels,
@@ -408,7 +408,7 @@ mod tests {
                 yuv444: false,
             }],
             hdr10plus_codecs: Vec::new(),
-            require_encrypted_media: false,
+            media_encryption: crate::MediaEncryptionPolicy::Automatic,
             hevc_dolby_vision: false,
             hdr_game_peak_nits: None,
             audio_channels: 2,
@@ -563,7 +563,7 @@ mod tests {
         let packet_size = (StreamConfig::LAN_PACKET_SIZE - sdp::ENC_VIDEO_HEADER_LEN) as usize;
         let host = MockHost::start_protected_video(key, vec![frame.clone()], packet_size);
         let mut config = test_config(&host, key);
-        config.require_encrypted_media = true;
+        config.media_encryption = crate::MediaEncryptionPolicy::Require;
         let got = Arc::new(Mutex::new(Vec::new()));
         let events = Arc::new(Events(Mutex::new(Vec::new())));
         let session = StreamSession::start(config, Box::new(Collect(got.clone())), Box::new(NoAudio), events)

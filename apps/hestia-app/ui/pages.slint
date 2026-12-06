@@ -1442,7 +1442,7 @@ export component SettingsPage inherits Page {
     in-out property <bool> hdr-game-mapping;
     in-out property <bool> virtual-display;
     in-out property <bool> host-audio;
-    in-out property <bool> require-encrypted-media;
+    in-out property <int> media-encryption;
     in-out property <bool> gamescope;
     in-out property <bool> optimize;
     in-out property <bool> clipboard;
@@ -1523,6 +1523,7 @@ export component SettingsPage inherits Page {
     property <int> dolby-vision-row: 42;
     property <int> hdr-game-mapping-row: 43;
     property <int> media-encryption-row: 44;
+    property <[string]> media-encryption-names: ["Automatic", "Host requirements only", "Prefer encryption", "Require encryption"];
     property <string> custom-text;
     property <string> profile-text;
     private property <float> minimum-bitrate: 0.5;
@@ -1692,6 +1693,8 @@ export component SettingsPage inherits Page {
             root.audio = i;
         } else if (id == 35) {
             root.frame-pacing = i;
+        } else if (id == root.media-encryption-row) {
+            root.media-encryption = i;
         } else if (id == root.theme-row) {
             if (i < root.theme-names.length) {
                 root.theme = i;
@@ -2184,10 +2187,15 @@ export component SettingsPage inherits Page {
                                 root.nav = 16;
                             }
                         }
-                        SwitchRow {
-                            label: "Require encrypted media";
-                            hint: "For every host, start only if it supports video and audio encryption.";
-                            checked <=> root.require-encrypted-media;
+                        ChoiceRow {
+                            label: "Media encryption";
+                            hint: root.media-encryption == 0 ? "Protect audio when offered and video when accelerated. Host requirements always apply."
+                                : root.media-encryption == 1 ? "Use media encryption when the host requires it."
+                                : root.media-encryption == 2 ? "Request encryption wherever the host offers it."
+                                : "Start only when the host enables both video and audio encryption.";
+                            options: root.media-encryption-names;
+                            index <=> root.media-encryption;
+                            open => { root.sheet = root.media-encryption-row; }
                             want-focus: root.at(root.media-encryption-row);
                             nav(k) => {
                                 return root.move(root.media-encryption-row, k);
@@ -2486,12 +2494,15 @@ export component SettingsPage inherits Page {
         height: 100%;
         title: root.sheet == root.theme-row ? "Theme" : root.sheet == root.launch-row ? "Loading screen animation"
             : root.sheet == 0 ? "Preset" : root.sheet == 1 ? "Resolution" : root.sheet == 3 ? "Frame rate"
+            : root.sheet == root.media-encryption-row ? "Media encryption"
             : root.sheet == 5 ? "Codec" : root.sheet == 9 ? "Picture" : root.sheet == 10 ? "Orientation" : root.sheet == 35 ? "Video frame pacing" : "Speakers";
         options: root.sheet == root.theme-row ? root.theme-menu : root.sheet == root.launch-row ? root.launch-styles
             : root.sheet == 0 ? root.preset-names : root.sheet == 1 ? root.resolution-options : root.sheet == 3 ? root.fps-options
+            : root.sheet == root.media-encryption-row ? root.media-encryption-names
             : root.sheet == 5 ? root.codec-names : root.sheet == 9 ? root.scale-names : root.sheet == 10 ? root.orientation-names : root.sheet == 35 ? root.pacing-names : root.speaker-names;
         current: root.sheet == root.theme-row ? root.theme : root.sheet == root.launch-row ? root.launch-style
             : root.sheet == 0 ? root.preset : root.sheet == 1 ? root.resolution : root.sheet == 3 ? root.fps
+            : root.sheet == root.media-encryption-row ? root.media-encryption
             : root.sheet == 5 ? root.codec : root.sheet == 9 ? root.video-scale : root.sheet == 10 ? root.orientation : root.sheet == 35 ? root.frame-pacing : root.audio;
         picked(i) => {
             root.choose(root.sheet, i);

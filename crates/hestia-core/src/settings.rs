@@ -1,5 +1,6 @@
 //! User-facing stream settings, persisted next to the host list.
 
+use hestia_stream::MediaEncryptionPolicy;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -237,7 +238,8 @@ pub struct StreamSettings {
     pub audio: AudioLayout,
     pub play_audio_on_host: bool,
     /// Device policy that holds across hosts and quality profiles.
-    pub require_encrypted_media: bool,
+    #[serde(alias = "require_encrypted_media", deserialize_with = "deserialize_media_encryption")]
+    pub media_encryption: MediaEncryptionPolicy,
     /// Apollo/Hermes: stream from a virtual display matching this client.
     pub virtual_display: bool,
     /// Desktop scale in percent (Hermes `scale_factor` feature).
@@ -293,6 +295,21 @@ pub struct StreamSettings {
     pub shortcuts: crate::shortcuts::Shortcuts,
 }
 
+fn deserialize_media_encryption<'de, D: serde::Deserializer<'de>>(d: D) -> Result<MediaEncryptionPolicy, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Policy(MediaEncryptionPolicy),
+        LegacyRequire(bool),
+    }
+
+    Ok(match Saved::deserialize(d)? {
+        Saved::Policy(policy) => policy,
+        Saved::LegacyRequire(true) => MediaEncryptionPolicy::Require,
+        Saved::LegacyRequire(false) => MediaEncryptionPolicy::Prefer,
+    })
+}
+
 impl Default for StreamSettings {
     fn default() -> Self {
         Self {
@@ -306,7 +323,7 @@ impl Default for StreamSettings {
             hdr_game_mapping: true,
             audio: AudioLayout::Stereo,
             play_audio_on_host: false,
-            require_encrypted_media: false,
+            media_encryption: MediaEncryptionPolicy::default(),
             virtual_display: true,
             scale_factor: 100,
             launch_mode: LaunchMode::Normal,
@@ -466,6 +483,27 @@ mod tests {
         assert_eq!(settings.bitrate_for_network(false), 20_000);
         settings.bitrate_kbps = 1_000;
         assert_eq!(settings.bitrate_for_network(true), 1_000);
+    }
+
+    #[test]
+    fn media_encryption_migrates_older_settings_and_default() {
+        for (settings, expected) in [
+            ("{}", MediaEncryptionPolicy::Automatic),
+            (r#"{"require_encrypted_media":true}"#, MediaEncryptionPolicy::Require),
+            (r#"{"require_encrypted_media":false}"#, MediaEncryptionPolicy::Prefer),
+            (
+                r#"{"media_encryption":"host_requirements"}"#,
+                MediaEncryptionPolicy::HostRequirements,
+            ),
+        ] {
+            let loaded: StreamSettings = serde_json::from_str(settings).unwrap();
+            assert_eq!(loaded.media_encryption, expected);
+            let saved = serde_json::to_string(&loaded).unwrap();
+            assert_eq!(
+                serde_json::from_str::<StreamSettings>(&saved).unwrap().media_encryption,
+                expected
+            );
+        }
     }
 
     #[test]
