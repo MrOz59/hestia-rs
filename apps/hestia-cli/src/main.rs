@@ -402,25 +402,7 @@ fn run(cli: Cli) -> Result<()> {
             let id = resolve(&client, &host)?.id;
             let bitrate = bitrate.unwrap_or_else(|| client.settings_for_host(&id).0.bitrate_kbps);
             let result = client.test_media_route(&id, bitrate, packet_size)?;
-            println!(
-                "IPv{} UDP, {}-byte payloads, first authenticated reply in {:.1} ms",
-                if result.ipv6 { 6 } else { 4 },
-                result.packet_size,
-                result.first_reply_ms
-            );
-            for sample in result.samples {
-                println!(
-                    "{:.1} Mbps tested · {:.1} Mbps received · {:.1}% lost · {:.1} ms p95 delay variation",
-                    f64::from(sample.offered_kbps) / 1000.0,
-                    f64::from(sample.received_kbps) / 1000.0,
-                    sample.lost_percent,
-                    sample.delay_variation_p95_ms
-                );
-            }
-            match result.suggested_kbps() {
-                Some(kbps) => println!("Suggested starting stream bitrate {:.1} Mbps", f64::from(kbps) / 1000.0),
-                None => println!("No tested bitrate stayed within the media loss and delay limits."),
-            }
+            println!("{}", result.summary().join("\n"));
         }
         Command::HostReport { host, output } => {
             let id = resolve(&client, &host)?.id;

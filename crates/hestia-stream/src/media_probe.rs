@@ -54,6 +54,29 @@ pub struct ProbeReport {
 }
 
 impl ProbeReport {
+    pub fn summary(&self) -> Vec<String> {
+        let mut lines = vec![format!(
+            "IPv{} UDP · {}-byte payloads · first authenticated reply in {:.1} ms",
+            if self.ipv6 { 6 } else { 4 },
+            self.packet_size,
+            self.first_reply_ms,
+        )];
+        lines.extend(self.samples.iter().map(|sample| {
+            format!(
+                "{:.1} Mbps tested · {:.1} Mbps received · {:.1}% lost · {:.1} ms p95 delay variation",
+                f64::from(sample.offered_kbps) / 1000.0,
+                f64::from(sample.received_kbps) / 1000.0,
+                sample.lost_percent,
+                sample.delay_variation_p95_ms,
+            )
+        }));
+        lines.push(match self.suggested_kbps() {
+            Some(kbps) => format!("Suggested starting bitrate {:.1} Mbps", f64::from(kbps) / 1000.0),
+            None => "No tested bitrate stayed within the media loss and delay limits.".into(),
+        });
+        lines
+    }
+
     /// Leave 20% headroom below the highest consecutive clean test rate.
     pub fn suggested_kbps(&self) -> Option<u32> {
         self.samples
