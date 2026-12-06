@@ -88,7 +88,14 @@ impl ProbeReport {
                 sample.delay_variation_p95_ms,
             )
         }));
+        // A clean run at the capped rate says nothing about the link above it.
+        let capped = self.requested_kbps > tested_kbps;
         lines.push(match self.suggested_kbps() {
+            Some(kbps) if capped && kbps == tested_kbps * 80 / 100 => format!(
+                "Suggested starting bitrate at least {:.1} Mbps. The test stops at {:.1} Mbps.",
+                f64::from(kbps) / 1000.0,
+                f64::from(tested_kbps) / 1000.0,
+            ),
             Some(kbps) => format!("Suggested starting bitrate {:.1} Mbps", f64::from(kbps) / 1000.0),
             None => "No tested bitrate stayed within the media loss and delay limits.".into(),
         });
@@ -303,7 +310,12 @@ mod tests {
             requested_kbps: 150_000,
             samples: [good; 3],
         };
-        assert!(report.summary()[1].contains("Requested 150.0 Mbps · tested 100.0 Mbps"));
+        let summary = report.summary();
+        assert!(summary[1].contains("Requested 150.0 Mbps · tested 100.0 Mbps"));
+        assert_eq!(
+            summary.last().unwrap(),
+            "Suggested starting bitrate at least 80.0 Mbps. The test stops at 100.0 Mbps."
+        );
     }
 
     #[test]
