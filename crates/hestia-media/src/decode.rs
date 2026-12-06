@@ -380,6 +380,7 @@ impl Shared {
 
 pub struct DecodingSink {
     decoder: Option<Box<dyn FrameDecoder>>,
+    prepared: Option<(VideoFormat, u32, u32, u32)>,
     presenter: Option<Box<dyn FramePresenter>>,
     requester: Option<KeyframeRequester>,
     failure_handler: Option<Box<dyn Fn(String) + Send>>,
@@ -391,6 +392,7 @@ impl DecodingSink {
     pub fn new(decoder: Box<dyn FrameDecoder>, presenter: Box<dyn FramePresenter>) -> Self {
         Self {
             decoder: Some(decoder),
+            prepared: None,
             presenter: Some(presenter),
             requester: None,
             failure_handler: None,
@@ -413,6 +415,22 @@ impl DecodingSink {
     pub fn stats(&self) -> Arc<DecodeStats> {
         self.shared.stats.clone()
     }
+
+    fn configure_decoder(&mut self, format: VideoFormat, width: u32, height: u32, fps: u32) -> Result<(), String> {
+        let decoder = self.decoder.as_mut().ok_or("decoder already set up")?;
+        let config = (format, width, height, fps);
+        if self.prepared == Some(config) {
+            return Ok(());
+        }
+        self.prepared = None;
+        if !decoder.supports(format) {
+            return Err(format!("{} cannot decode {format:?}", decoder.name()));
+        }
+        decoder.attach_stats(self.shared.stats.clone());
+        decoder.configure(format, width, height, fps)?;
+        self.prepared = Some(config);
+        Ok(())
+    }
 }
 
 impl VideoSink for DecodingSink {
@@ -422,13 +440,22 @@ impl VideoSink for DecodingSink {
         }
     }
 
+    #[cfg(target_os = "android")]
+    fn prepare_format(
+        &mut self,
+        format: VideoFormat,
+        width: u32,
+        height: u32,
+        fps: u32,
+        dolby: bool,
+    ) -> Result<(), String> {
+        self.set_hevc_dolby_vision(dolby);
+        self.configure_decoder(format, width, height, fps)
+    }
+
     fn setup(&mut self, format: VideoFormat, width: u32, height: u32, fps: u32) -> Result<(), String> {
-        let mut decoder = self.decoder.take().ok_or("decoder already set up")?;
-        if !decoder.supports(format) {
-            return Err(format!("{} cannot decode {format:?}", decoder.name()));
-        }
-        decoder.attach_stats(self.shared.stats.clone());
-        decoder.configure(format, width, height, fps)?;
+        self.configure_decoder(format, width, height, fps)?;
+        let decoder = self.decoder.take().ok_or("decoder already set up")?;
         info!(
             "video decoder: {} for {format:?} {width}x{height}@{fps}",
             decoder.name()
