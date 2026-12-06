@@ -1,0 +1,13 @@
+[package]
+name = "quic-media-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep the evaluation dependencies out of Hestia's production workspace.
+[workspace]
+
+[dependencies]
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = "0.14"
+tokio = { version = "1", features = ["macros", "rt", "time", "sync"] }
