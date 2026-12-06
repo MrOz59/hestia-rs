@@ -90,6 +90,43 @@ impl Controller {
         });
     }
 
+    /// Test a paired host’s UDP path without launching any application.
+    pub fn tools_test_media_route(self: &Shared) {
+        let Some(id) = self.state().current_host.clone() else {
+            return;
+        };
+        let Some(core) = self.core() else { return };
+        self.ui(|ui| {
+            ui.set_tools_busy(true);
+            ui.set_tools_message("Testing media bandwidth…".into());
+        });
+        let c = self.clone();
+        spawn("hestia-media-bandwidth-test", move || {
+            let (settings, _) = core.settings_for_host(&id);
+            #[cfg(target_os = "android")]
+            let bitrate = settings.bitrate_for_network(platform::stream_network_metered().unwrap_or(false));
+            #[cfg(not(target_os = "android"))]
+            let bitrate = settings.bitrate_kbps;
+            let packet_size = hestia_core::stream::StreamConfig::WAN_PACKET_SIZE;
+            let result = core.test_media_route(&id, bitrate, packet_size);
+            let controller = c.clone();
+            c.ui(move |ui| {
+                ui.set_tools_busy(false);
+                if ui.screen() != Screen::Tools || controller.state().current_host.as_ref() != Some(&id) {
+                    return;
+                }
+                match result {
+                    Ok(report) => {
+                        ui.set_tools_message(String::new());
+                        let summary = report.summary();
+                        controller.show_text_report("Media bandwidth test".into(), summary.join("\n"), None, summary);
+                    }
+                    Err(e) => ui.set_tools_message(format!("Could not test the media path: {e}")),
+                }
+            });
+        });
+    }
+
     pub fn tools_refresh(self: &Shared) {
         let Some(id) = self.state().current_host.clone() else {
             return;

@@ -2556,6 +2556,7 @@ export component ToolsPage inherits Page {
     callback open-web-ui;
     callback host-report;
     callback check-hdr(int);
+    callback test-media-route();
     callback recover-display;
     callback run-command(int);
     callback send-clipboard(string);
@@ -2563,7 +2564,7 @@ export component ToolsPage inherits Page {
     property <bool> hdr-check-open;
 
     // Focus: header Back (-2) and Refresh (-3); then the status (9), Open
-    // web UI (0), Diagnostic report (1), HDR check (10), Recover display (2), the commands
+    // web UI (0), Diagnostic report (1), HDR check (10), Recover display (2), Media bandwidth (11), the commands
     // (100…, or the note 3), the clipboard box (4), Send (5) and Get (6),
     // this device (7) and the diagnostics fields (8).
     property <int> nav: -1;
@@ -2580,14 +2581,14 @@ export component ToolsPage inherits Page {
     property <int> command-count: root.commands.length;
     pure function next(i: int) -> int {
         return i == 9 ? 0 : i == 0 ? 1 : i == 1 ? 10 : i == 10 ? 2
-            : i == 2 ? (root.command-count > 0 ? 100 : 3)
+            : i == 2 ? 11 : i == 11 ? (root.command-count > 0 ? 100 : 3)
             : i >= 100 ? (i - 99 < root.command-count ? i + 1 : 4)
             : i == 3 ? 4 : i == 4 ? 5 : (i == 5 || i == 6) ? 7
             : i == 7 ? (root.diagnostics.length > 0 ? 8 : 7) : i;
     }
     pure function prev(i: int) -> int {
         return i == 9 ? -3 : i == 0 ? 9 : i == 1 ? 0 : i == 10 ? 1 : i == 2 ? 10
-            : i == 100 ? 2 : i > 100 ? i - 1 : i == 3 ? 2
+            : i == 11 ? 2 : i == 100 ? 11 : i > 100 ? i - 1 : i == 3 ? 11
             : i == 4 ? (root.command-count > 0 ? 99 + root.command-count : 3)
             : (i == 5 || i == 6) ? 4 : i == 7 ? 5 : i == 8 ? 7 : i;
     }
@@ -2841,6 +2842,19 @@ export component ToolsPage inherits Page {
                             clicked => {
                                 root.recover-display();
                             }
+                        }
+                    }
+
+                    Group {
+                        title: "Network";
+                        ActionRow {
+                            label: "Test media bandwidth";
+                            hint: "Check UDP throughput and loss before launching a game";
+                            enabled: !root.busy;
+                            want-focus: root.nav == 11;
+                            nav(k) => { return root.move(11, k); }
+                            entered => { root.nav = 11; }
+                            clicked => { root.test-media-route(); }
                         }
                     }
 

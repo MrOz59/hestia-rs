@@ -100,6 +100,16 @@ enum Command {
         #[arg(long)]
         audio: bool,
     },
+    /// Test UDP media bandwidth on a paired Hermes host without launching a game.
+    NetworkTest {
+        host: String,
+        /// Target wire bitrate in kbps (defaults to this host's stream setting).
+        #[arg(long)]
+        bitrate: Option<u32>,
+        /// UDP payload size. Use 1392 to test the larger direct-LAN packets.
+        #[arg(long, default_value_t = 1024)]
+        packet_size: u32,
+    },
     /// Quit the app running on the host.
     Quit { host: String },
     /// Hermes: print the diagnostics document.
@@ -383,6 +393,16 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 None => print!("{}", client.with_api(&id, |api| api.clipboard())??),
             }
+        }
+        Command::NetworkTest {
+            host,
+            bitrate,
+            packet_size,
+        } => {
+            let id = resolve(&client, &host)?.id;
+            let bitrate = bitrate.unwrap_or_else(|| client.settings_for_host(&id).0.bitrate_kbps);
+            let result = client.test_media_route(&id, bitrate, packet_size)?;
+            println!("{}", result.summary().join("\n"));
         }
         Command::HostReport { host, output } => {
             let id = resolve(&client, &host)?.id;

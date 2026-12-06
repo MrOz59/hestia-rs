@@ -140,11 +140,12 @@ impl NvHttpClient {
 
     /// HTTPS request to `port` with our client certificate and the pinned host cert.
     pub fn https_request(&self, port: u16, request: &Request<'_>, timeout: Duration) -> Result<Response> {
-        self.https_exchange(port, request, timeout)
+        self.https_request_with_peer(port, request, timeout)
             .map(|(response, _)| response)
     }
 
-    fn https_exchange(
+    /// Return the verified HTTPS responder for a related data connection.
+    pub fn https_request_with_peer(
         &self,
         port: u16,
         request: &Request<'_>,
@@ -281,7 +282,7 @@ impl NvHttpClient {
     fn start(&self, verb: &str, request: &LaunchRequest) -> Result<LaunchResponse> {
         let target = self.target(verb, &request.query_pairs());
         let (response, authenticated_peer) =
-            self.https_exchange(self.https_port, &Request::get(&target), LAUNCH_TIMEOUT)?;
+            self.https_request_with_peer(self.https_port, &Request::get(&target), LAUNCH_TIMEOUT)?;
         let root = Self::xml_from(response)?;
         let session_url = root.child_text("sessionUrl0").unwrap_or_default().to_owned();
         let ok = root.child_text("gamesession") == Some("1") || root.child_text("resume") == Some("1");
