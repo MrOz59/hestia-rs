@@ -542,8 +542,11 @@ impl LaunchedSession {
     pub fn stream_config(&self, decoder_formats: &[hestia_stream::VideoFormat]) -> Result<hestia_stream::StreamConfig> {
         use hestia_stream::{SessionUrl, StreamConfig, VideoCodec, is_private_address};
 
-        let session_url = SessionUrl::parse(&self.response.session_url, &self.host.address)
+        let mut session_url = SessionUrl::parse(&self.response.session_url, &self.host.address)
             .map_err(|e| CoreError::Invalid(format!("bad session URL {:?}: {e}", self.response.session_url)))?;
+        if let Some(peer) = self.response.authenticated_peer {
+            session_url.use_authenticated_peer(&self.host.address, peer);
+        }
         let remote_ip = session_url.host.parse::<std::net::IpAddr>().ok().or_else(|| {
             use std::net::ToSocketAddrs;
             (session_url.host.as_str(), session_url.port)
@@ -1385,6 +1388,23 @@ impl HestiaClient {
         Ok(HestiaApi::new(&self.nvhttp(&record)).capabilities()?)
     }
 
+    /// Measure the paired host’s UDP media path without launching an app.
+    pub fn test_media_route(
+        &self,
+        id: &str,
+        bitrate_kbps: u32,
+        packet_size: u32,
+    ) -> Result<hestia_stream::media_probe::ProbeReport> {
+        let (peer, offer) = self
+            .with_api(id, |api| api.start_media_probe(bitrate_kbps, packet_size))?
+            .map_err(|e| CoreError::Invalid(format!("could not start bandwidth test: {e}")))?;
+        let key: [u8; 16] = hestia_crypto::hex::decode(&offer.key)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| CoreError::Invalid("invalid media probe key".into()))?;
+        hestia_stream::media_probe::measure(peer, key, offer.packets, offer.interval_ms, bitrate_kbps, packet_size)
+            .map_err(|e| CoreError::Invalid(format!("media test failed: {e}")))
+    }
+
     /// Runs `f` with a Hestia API handle for the host.
     pub fn with_api<R>(&self, id: &str, f: impl FnOnce(&HestiaApi<'_>) -> R) -> Result<R> {
         let record = self.host(id)?;
@@ -1721,6 +1741,7 @@ mod tests {
             response: LaunchResponse {
                 session_url: url.into(),
                 resumed: false,
+                authenticated_peer: None,
             },
             server_info: ServerInfo {
                 codec_mode_support: 0x0101,
