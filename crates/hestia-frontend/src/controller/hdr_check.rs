@@ -2,7 +2,7 @@
 
 use hestia_core::StreamSettings;
 use hestia_core::nvhttp::{codecs, serverinfo::ServerInfo};
-use hestia_media::VideoFormat;
+use hestia_media::{VideoCodec, VideoFormat};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HdrCheck {
@@ -53,10 +53,12 @@ impl HdrCheck {
                 } else {
                     format!("This device: HDR10 via {}.", displayed_codecs.join(", "))
                 });
-                lines.push(format!(
-                    "This device supports HEVC HDR10+: {}.",
-                    if plus { "yes" } else { "no" }
-                ));
+                lines.push(if plus.is_empty() {
+                    "This device supports HDR10+: no.".into()
+                } else {
+                    let codecs = plus.iter().map(|codec| format!("{codec:?}")).collect::<Vec<_>>();
+                    format!("This device supports HDR10+ via {}.", codecs.join(", "))
+                });
                 Some((formats, plus))
             }
             Err(error) => {
@@ -70,7 +72,7 @@ impl HdrCheck {
             crate::platform::hdr_display_luminance()
         ));
         #[cfg(not(target_os = "android"))]
-        let device: Option<(Vec<VideoFormat>, bool)> = {
+        let device: Option<(Vec<VideoFormat>, Vec<VideoCodec>)> = {
             lines.push("This device's HDR display and decoder support: unknown.".into());
             None
         };
@@ -83,18 +85,14 @@ impl HdrCheck {
                 } else {
                     lines.push(format!("Host codecs: {}.", modes.join(", ")));
                 }
-                let (host_plus, detail) = match info.hevc_hdr10plus_status.as_deref() {
-                    Some("available") => (Some(true), "available with compatible Hermes-KMS capture"),
-                    Some("disabled") => (Some(false), "disabled in host settings"),
-                    Some("capture_backend") => (Some(false), "host capture is not configured for Hermes-KMS"),
-                    Some("encoder") => (Some(false), "the selected encoder is not VAAPI HEVC Main10"),
-                    Some("unsupported_build") => (Some(false), "unavailable in this Hermes build"),
-                    Some("encoder_unverified") => (None, "unknown until the host probes its encoder"),
-                    _ => (None, "unknown, this host did not report support"),
-                };
+                let (hevc_plus, detail) = host_hdr10plus(info.hevc_hdr10plus_status.as_deref(), "HEVC", false);
                 lines.push(format!("Host HEVC HDR10+: {detail}."));
+                // Hosts that report HEVC HDR10+ without AV1 predate AV1 HDR10+.
+                let older_host = info.hevc_hdr10plus_status.is_some();
+                let (av1_plus, detail) = host_hdr10plus(info.av1_hdr10plus_status.as_deref(), "AV1", older_host);
+                lines.push(format!("Host AV1 HDR10+: {detail}."));
                 let common = device.as_ref().map(|(formats, device_plus)| {
-                    self.common_format(formats, *device_plus, info.codec_mode_support, host_plus)
+                    self.common_format(formats, device_plus, info.codec_mode_support, hevc_plus, av1_plus)
                 });
                 lines.push(format!("Best shared format: {}.", common.unwrap_or("unknown")));
             }
@@ -108,9 +106,10 @@ impl HdrCheck {
     fn common_format(
         self,
         formats: &[VideoFormat],
-        device_plus: bool,
+        device_plus: &[VideoCodec],
         host_modes: u32,
-        host_plus: Option<bool>,
+        hevc_plus: Option<bool>,
+        av1_plus: Option<bool>,
     ) -> &'static str {
         if formats.is_empty() {
             return "no shared HDR format at this device mode";
@@ -121,21 +120,43 @@ impl HdrCheck {
         if !hestia_core::stream::sdp::can_negotiate_hdr(formats, host_modes) {
             return "no shared HDR codec";
         }
-        if self != Self::Hdr10 && device_plus && host_modes & codecs::SCM_HEVC_MAIN10 != 0 {
-            return match host_plus {
-                Some(true) => "HDR10+ candidate",
-                None => "HDR10 candidate, HDR10+ unknown",
-                Some(false) => "HDR10 candidate",
-            };
+        if self != Self::Hdr10 {
+            let host_plus: Vec<_> = device_plus
+                .iter()
+                .filter_map(|codec| match codec {
+                    VideoCodec::Hevc if host_modes & codecs::SCM_HEVC_MAIN10 != 0 => Some(hevc_plus),
+                    VideoCodec::Av1 if host_modes & codecs::SCM_AV1_MAIN10 != 0 => Some(av1_plus),
+                    _ => None,
+                })
+                .collect();
+            if host_plus.contains(&Some(true)) {
+                return "HDR10+ candidate";
+            }
+            if host_plus.contains(&None) {
+                return "HDR10 candidate, HDR10+ unknown";
+            }
         }
         "HDR10 candidate"
+    }
+}
+
+/// Describe a Hermes HDR10+ preflight status for one codec.
+fn host_hdr10plus(status: Option<&str>, codec: &str, older_host: bool) -> (Option<bool>, String) {
+    match status {
+        Some("available") => (Some(true), "available with compatible Hermes-KMS capture".into()),
+        Some("disabled") => (Some(false), "disabled in host settings".into()),
+        Some("capture_backend") => (Some(false), "host capture is not configured for Hermes-KMS".into()),
+        Some("encoder") => (Some(false), format!("the selected encoder is not VAAPI {codec} Main10")),
+        Some("unsupported_build") => (Some(false), "unavailable in this Hermes build".into()),
+        Some("encoder_unverified") => (None, "unknown until the host probes its encoder".into()),
+        None if older_host => (Some(false), "not supported by this Hermes version".into()),
+        _ => (None, "unknown, this host did not report support".into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hestia_media::VideoCodec;
 
     #[test]
     fn hdr10plus_requires_explicit_host_and_device_support() {
@@ -144,14 +165,46 @@ mod tests {
             ten_bit: true,
             yuv444: false,
         }];
-        let result = |plus, modes, host| HdrCheck::Hdr10Plus.common_format(&hevc, plus, modes, host);
-        assert_eq!(result(true, codecs::SCM_HEVC_MAIN10, Some(true)), "HDR10+ candidate");
+        let plus = [VideoCodec::Hevc];
+        let result =
+            |plus: &[VideoCodec], modes, host| HdrCheck::Hdr10Plus.common_format(&hevc, plus, modes, host, Some(false));
+        assert_eq!(result(&plus, codecs::SCM_HEVC_MAIN10, Some(true)), "HDR10+ candidate");
         assert_eq!(
-            result(true, codecs::SCM_HEVC_MAIN10, None),
+            result(&plus, codecs::SCM_HEVC_MAIN10, None),
             "HDR10 candidate, HDR10+ unknown"
         );
-        assert_eq!(result(true, codecs::SCM_HEVC_MAIN10, Some(false)), "HDR10 candidate");
-        assert_eq!(result(false, codecs::SCM_HEVC_MAIN10, Some(true)), "HDR10 candidate");
-        assert_eq!(result(true, codecs::SCM_AV1_MAIN10, Some(true)), "no shared HDR codec");
+        assert_eq!(result(&plus, codecs::SCM_HEVC_MAIN10, Some(false)), "HDR10 candidate");
+        assert_eq!(result(&[], codecs::SCM_HEVC_MAIN10, Some(true)), "HDR10 candidate");
+        assert_eq!(result(&plus, codecs::SCM_AV1_MAIN10, Some(true)), "no shared HDR codec");
+    }
+
+    #[test]
+    fn hdr10plus_accepts_av1_when_the_host_offers_it() {
+        let av1 = [VideoFormat {
+            codec: VideoCodec::Av1,
+            ten_bit: true,
+            yuv444: false,
+        }];
+        let plus = [VideoCodec::Av1];
+        let modes = codecs::SCM_AV1_MAIN10;
+        let check = HdrCheck::Hdr10Plus;
+        assert_eq!(
+            check.common_format(&av1, &plus, modes, Some(false), Some(true)),
+            "HDR10+ candidate"
+        );
+        assert_eq!(
+            check.common_format(&av1, &plus, modes, Some(true), Some(false)),
+            "HDR10 candidate"
+        );
+        assert_eq!(
+            check.common_format(&av1, &plus, modes, Some(false), None),
+            "HDR10 candidate, HDR10+ unknown"
+        );
+        assert_eq!(
+            HdrCheck::Hdr10.common_format(&av1, &plus, modes, None, Some(true)),
+            "HDR10 candidate"
+        );
+        assert_eq!(host_hdr10plus(None, "AV1", true).0, Some(false));
+        assert_eq!(host_hdr10plus(None, "AV1", false).0, None);
     }
 }
