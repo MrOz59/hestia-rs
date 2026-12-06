@@ -238,7 +238,6 @@ pub struct StreamSettings {
     pub audio: AudioLayout,
     pub play_audio_on_host: bool,
     /// Device policy that holds across hosts and quality profiles.
-    #[serde(alias = "require_encrypted_media", deserialize_with = "deserialize_media_encryption")]
     pub media_encryption: MediaEncryptionPolicy,
     /// Apollo/Hermes: stream from a virtual display matching this client.
     pub virtual_display: bool,
@@ -293,21 +292,6 @@ pub struct StreamSettings {
     pub orientation: StreamOrientation,
     /// Local keyboard commands. Never sent to a host profile.
     pub shortcuts: crate::shortcuts::Shortcuts,
-}
-
-fn deserialize_media_encryption<'de, D: serde::Deserializer<'de>>(d: D) -> Result<MediaEncryptionPolicy, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Policy(MediaEncryptionPolicy),
-        LegacyRequire(bool),
-    }
-
-    Ok(match Saved::deserialize(d)? {
-        Saved::Policy(policy) => policy,
-        Saved::LegacyRequire(true) => MediaEncryptionPolicy::Require,
-        Saved::LegacyRequire(false) => MediaEncryptionPolicy::Prefer,
-    })
 }
 
 impl Default for StreamSettings {
@@ -486,15 +470,14 @@ mod tests {
     }
 
     #[test]
-    fn media_encryption_migrates_older_settings_and_default() {
+    fn media_encryption_defaults_to_automatic_and_round_trips() {
         for (settings, expected) in [
             ("{}", MediaEncryptionPolicy::Automatic),
-            (r#"{"require_encrypted_media":true}"#, MediaEncryptionPolicy::Require),
-            (r#"{"require_encrypted_media":false}"#, MediaEncryptionPolicy::Prefer),
             (
                 r#"{"media_encryption":"host_requirements"}"#,
                 MediaEncryptionPolicy::HostRequirements,
             ),
+            (r#"{"media_encryption":"require"}"#, MediaEncryptionPolicy::Require),
         ] {
             let loaded: StreamSettings = serde_json::from_str(settings).unwrap();
             assert_eq!(loaded.media_encryption, expected);
