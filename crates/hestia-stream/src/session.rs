@@ -50,7 +50,7 @@ impl StreamSession {
         };
 
         stage(StreamStage::Rtsp);
-        let negotiated = rtsp::handshake(&HandshakeConfig {
+        let offer = HandshakeConfig {
             session_url: config.session_url.clone(),
             server_codec_modes: config.server_codec_modes,
             remote_input_key: config.remote_input_key,
@@ -67,6 +67,9 @@ impl StreamSession {
             audio_channels: config.audio_channels,
             audio_channel_mask: config.audio_channel_mask,
             streaming_remotely: config.streaming_remotely,
+        };
+        let negotiated = rtsp::handshake_with_decoder(&offer, |format, dolby| {
+            video_sink.prepare_format(format, config.width, config.height, config.fps, dolby)
         })
         .map_err(|e| StreamError::Rtsp(fail(StreamStage::Rtsp, e.to_string())))?;
 
