@@ -148,7 +148,18 @@ impl ControlStream {
     /// Connects to the host's control port. `connect_data` is the
     /// `X-SS-Connect-Data` value from RTSP SETUP.
     pub fn connect(remote: SocketAddr, connect_data: u32, key: [u8; 16], encrypted: bool) -> io::Result<Self> {
-        let enet = EnetClient::connect(remote, CHANNEL_COUNT, connect_data, CONNECT_TIMEOUT)?;
+        Self::connect_from(remote, None, connect_data, key, encrypted)
+    }
+
+    pub(crate) fn connect_from(
+        remote: SocketAddr,
+        local: Option<SocketAddr>,
+        connect_data: u32,
+        key: [u8; 16],
+        encrypted: bool,
+    ) -> io::Result<Self> {
+        let local = local.map(|local| crate::rtsp::media_source(local, remote));
+        let enet = EnetClient::connect_from(remote, local, CHANNEL_COUNT, connect_data, CONNECT_TIMEOUT)?;
         info!("control stream connected to {remote}");
         // Input travels on this socket: ahead of bulk traffic on the LAN.
         // Marked here, not in enet.rs, which stays free of this crate for

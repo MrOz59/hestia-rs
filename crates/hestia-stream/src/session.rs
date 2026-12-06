@@ -74,8 +74,9 @@ impl StreamSession {
 
         stage(StreamStage::Control);
         let encrypted_control = negotiated.encryption_enabled & sdp::SS_ENC_CONTROL_V2 != 0;
-        let mut control = ControlStream::connect(
+        let mut control = ControlStream::connect_from(
             negotiated.endpoint(negotiated.control_port),
+            negotiated.local,
             negotiated.control_connect_data,
             config.remote_input_key,
             encrypted_control,
@@ -114,6 +115,7 @@ impl StreamSession {
             VideoConfig {
                 report_fec: negotiated.supports_fec_status,
                 remote: negotiated.endpoint(negotiated.video_port),
+                local: negotiated.local,
                 ping_payload: negotiated.video_ping_payload,
                 packet_size: announced_packet_size,
                 format: negotiated.video_format,
@@ -146,6 +148,7 @@ impl StreamSession {
         let audio = match AudioReceiver::start(
             AudioConfig {
                 remote: negotiated.endpoint(negotiated.audio_port),
+                local: negotiated.local,
                 ping_payload: negotiated.audio_ping_payload,
                 format: negotiated.audio_format,
                 decrypt: negotiated
@@ -396,8 +399,7 @@ mod tests {
 
     fn test_config(host: &MockHost, key: [u8; 16]) -> StreamConfig {
         StreamConfig {
-            session_url: crate::SessionUrl::parse(&format!("rtsp://127.0.0.1:{}", host.rtsp_port), "127.0.0.1")
-                .unwrap(),
+            session_url: crate::SessionUrl::parse(&format!("rtsp://{}", host.rtsp_addr), "localhost").unwrap(),
             server_codec_modes: 1,
             width: 1280,
             height: 720,
@@ -479,9 +481,21 @@ mod tests {
 
     #[test]
     fn end_to_end_against_mock_host() {
+        assert_mock_route(std::net::Ipv4Addr::LOCALHOST.into());
+    }
+
+    #[test]
+    fn end_to_end_against_ipv6_mock_host() {
+        use std::net::{Ipv6Addr, TcpListener};
+        if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            assert_mock_route(Ipv6Addr::LOCALHOST.into());
+        }
+    }
+
+    fn assert_mock_route(addr: std::net::IpAddr) {
         let key = [0x42u8; 16];
         let frames: Vec<Vec<u8>> = (0..5).map(|i| frame(i, 3000 + i * 2500)).collect();
-        let host = MockHost::start(key, frames.clone(), 1392);
+        let host = MockHost::start_on(addr, key, frames.clone(), 1392);
         let got = Arc::new(Mutex::new(Vec::new()));
         let events = Arc::new(Events(Mutex::new(Vec::new())));
         let session = StreamSession::start(
@@ -491,6 +505,8 @@ mod tests {
             events.clone(),
         )
         .expect("session starts");
+        assert_eq!(session.negotiated().remote.ip(), addr);
+        assert_eq!(session.negotiated().local.unwrap().ip(), addr);
         session.send_input(&InputEvent::Key {
             key: 0x41,
             pressed: true,

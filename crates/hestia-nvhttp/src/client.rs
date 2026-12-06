@@ -140,6 +140,16 @@ impl NvHttpClient {
 
     /// HTTPS request to `port` with our client certificate and the pinned host cert.
     pub fn https_request(&self, port: u16, request: &Request<'_>, timeout: Duration) -> Result<Response> {
+        self.https_exchange(port, request, timeout)
+            .map(|(response, _)| response)
+    }
+
+    fn https_exchange(
+        &self,
+        port: u16,
+        request: &Request<'_>,
+        timeout: Duration,
+    ) -> Result<(Response, Option<std::net::SocketAddr>)> {
         let config = self.tls_config()?;
         let bare_host = self.host.trim_start_matches('[').trim_end_matches(']');
         let server_name = ServerName::try_from(bare_host.to_owned())
@@ -148,16 +158,19 @@ impl NvHttpClient {
         let tcp = http::connect(&self.host, port, self.timeout)?;
         tcp.set_read_timeout(Some(timeout))?;
         tcp.set_write_timeout(Some(self.timeout))?;
+        let peer = tcp.peer_addr().ok();
         let mut stream = rustls::StreamOwned::new(conn, tcp);
-        http::exchange(&mut stream, &http::authority(&self.host, port), request).map_err(|e| {
-            if tls::is_certificate_rejection(&e) {
-                NvHttpError::CertificateMismatch
-            } else if let Some(tls_err) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
-                NvHttpError::TlsHandshake(tls_err.to_string())
-            } else {
-                NvHttpError::Io(e)
-            }
-        })
+        http::exchange(&mut stream, &http::authority(&self.host, port), request)
+            .map(|response| (response, peer))
+            .map_err(|e| {
+                if tls::is_certificate_rejection(&e) {
+                    NvHttpError::CertificateMismatch
+                } else if let Some(tls_err) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
+                    NvHttpError::TlsHandshake(tls_err.to_string())
+                } else {
+                    NvHttpError::Io(e)
+                }
+            })
     }
 
     fn xml_from(response: Response) -> Result<Element> {
@@ -266,7 +279,10 @@ impl NvHttpClient {
     }
 
     fn start(&self, verb: &str, request: &LaunchRequest) -> Result<LaunchResponse> {
-        let root = self.get_https_xml(verb, &request.query_pairs(), LAUNCH_TIMEOUT)?;
+        let target = self.target(verb, &request.query_pairs());
+        let (response, authenticated_peer) =
+            self.https_exchange(self.https_port, &Request::get(&target), LAUNCH_TIMEOUT)?;
+        let root = Self::xml_from(response)?;
         let session_url = root.child_text("sessionUrl0").unwrap_or_default().to_owned();
         let ok = root.child_text("gamesession") == Some("1") || root.child_text("resume") == Some("1");
         if !ok && session_url.is_empty() {
@@ -275,6 +291,7 @@ impl NvHttpClient {
         Ok(LaunchResponse {
             session_url,
             resumed: verb == "resume",
+            authenticated_peer,
         })
     }
 

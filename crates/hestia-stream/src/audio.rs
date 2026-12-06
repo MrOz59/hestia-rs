@@ -16,7 +16,7 @@ use hestia_crypto::stream::cbc_decrypt_pkcs7;
 use log::{info, warn};
 
 use crate::sink::{AudioFormat, AudioSink};
-use crate::video::{bind_udp, ping_packet};
+use crate::video::{bind_udp_from, ping_packet};
 
 const RTP_HEADER_LEN: usize = 12;
 const PT_OPUS: u8 = 97;
@@ -43,6 +43,7 @@ const QUIET_SPELL: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone)]
 pub struct AudioConfig {
     pub remote: SocketAddr,
+    pub local: Option<SocketAddr>,
     pub ping_payload: Option<[u8; 16]>,
     pub format: AudioFormat,
     /// `(rikey, rikeyid)` when the host encrypts audio.
@@ -84,7 +85,7 @@ impl AudioReceiver {
     pub fn start(cfg: AudioConfig, mut sink: Box<dyn AudioSink>) -> io::Result<Self> {
         sink.setup(&cfg.format)
             .map_err(|e| io::Error::other(format!("audio renderer setup failed: {e}")))?;
-        let socket = bind_udp(&cfg.remote)?;
+        let socket = bind_udp_from(&cfg.remote, cfg.local)?;
         socket.set_read_timeout(Some(POLL))?;
         let stop = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(AudioCounters::default());
