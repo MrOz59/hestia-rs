@@ -18,6 +18,7 @@ pub struct Sample {
     pub received_kbps: u32,
     pub lost_percent: f64,
     pub delay_variation_p95_ms: f64,
+    scheduled_kbps: u32,
 }
 
 impl Sample {
@@ -41,6 +42,7 @@ impl Sample {
         let duration_us = (INTERVAL_MS * 1000).max(send_span).max(receive_span);
         Self {
             offered_kbps,
+            scheduled_kbps: (u64::from(expected) * u64::from(packet_size) * 8 / INTERVAL_MS) as u32,
             received_kbps: (u64::from(observed) * u64::from(packet_size) * 8000 / duration_us) as u32,
             lost_percent: f64::from(expected - observed) / f64::from(expected) * 100.0,
             delay_variation_p95_ms,
@@ -87,7 +89,7 @@ impl ProbeReport {
             .take_while(|sample| {
                 sample.lost_percent <= 0.5
                     && sample.delay_variation_p95_ms <= 10.0
-                    && sample.received_kbps >= sample.offered_kbps * 95 / 100
+                    && sample.received_kbps >= sample.scheduled_kbps * 95 / 100
             })
             .last()
             .map(|sample| sample.offered_kbps * 80 / 100)
@@ -219,6 +221,7 @@ mod tests {
         let good = Sample {
             offered_kbps: 12_000,
             received_kbps: 11_900,
+            scheduled_kbps: 12_000,
             lost_percent: 0.0,
             delay_variation_p95_ms: 2.0,
         };
@@ -242,6 +245,30 @@ mod tests {
         assert_eq!(sample.received_kbps, 20);
         assert_eq!(sample.lost_percent, 0.0);
         assert_eq!(sample.delay_variation_p95_ms, 410.0);
+    }
+
+    #[test]
+    fn lossless_low_rate_passes_with_whole_packet_rounding() {
+        let packet_size = 1392;
+        let samples = RATES.map(|percent| {
+            let offered = 1000 * percent / 100;
+            let expected = offered * INTERVAL_MS as u32 / (packet_size * 8);
+            let arrivals: Vec<_> = (0..expected)
+                .map(|seq| {
+                    let tx = seq * 400_000 / expected;
+                    (tx, u64::from(tx))
+                })
+                .collect();
+            Sample::assess(offered, expected, packet_size, &arrivals, 0)
+        });
+        assert!(samples[0].received_kbps < samples[0].offered_kbps * 95 / 100);
+        let report = ProbeReport {
+            ipv6: true,
+            first_reply_ms: 1.0,
+            packet_size,
+            samples,
+        };
+        assert_eq!(report.suggested_kbps(), Some(800));
     }
 
     #[test]
