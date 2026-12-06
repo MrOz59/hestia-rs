@@ -654,6 +654,18 @@ impl Controller {
                 video.hevc_dolby_vision,
             );
         }
+        #[cfg(target_os = "android")]
+        if launched.request.hdr && requested == VideoRange::Hdr {
+            if launched.settings.hdr_game_mapping {
+                config.hdr_game_peak_nits = crate::platform::hdr_display_peak_nits();
+            }
+            let status = match (launched.settings.hdr_game_mapping, config.hdr_game_peak_nits) {
+                (false, _) => "off".into(),
+                (true, Some(peak)) => format!("{peak} nits available for the host"),
+                (true, None) => "display peak unavailable".into(),
+            };
+            report::lock(&session_report).field("Launch", "HDR10 game tone mapping", status);
+        }
         let hdr = Arc::new(Mutex::new(HdrStatus {
             requested,
             ..Default::default()

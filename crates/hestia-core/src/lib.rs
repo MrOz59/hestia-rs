@@ -590,6 +590,7 @@ impl LaunchedSession {
             video_formats,
             hevc_hdr10plus: false,
             hevc_dolby_vision: false,
+            hdr_game_peak_nits: None,
             audio_channels: self.request.audio.channel_count() as u8,
             audio_channel_mask: self.request.audio.channel_mask(),
             remote_input_key: self.request.remote_input_key,
