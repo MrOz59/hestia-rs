@@ -62,6 +62,7 @@ pub struct StreamConfig {
     /// Codecs whose selected decoder and target display support in-band HDR10+.
     pub hdr10plus_codecs: Vec<VideoCodec>,
     pub hevc_dolby_vision: bool,
+    pub hdr_game_peak_nits: Option<u16>,
     pub audio_channels: u8,
     pub audio_channel_mask: u32,
     /// `rikey` / `rikeyid` from `/launch`.

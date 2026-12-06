@@ -72,11 +72,22 @@ In **Settings → High Definition Media**, choose **HDR** for standard HDR10 or
 **HDR10+** for dynamic HDR metadata. Enabling either switch turns off the
 other. Turn both off for SDR. The **Speakers** choice applies independently.
 
+**HDR10 game tone mapping** lets a compatible Hermes app use this display's
+peak brightness when streaming standard HDR over HEVC. Enable **Match HDR
+brightness to the client display** for that app in Hermes. The Android
+switch is on by default and can be turned off for the device. The feature
+uses HDR10 output. The HDR10+ and Dolby Vision modes have separate controls.
+
 Hestia RS checks for a hardware HDR decoder at the requested resolution and
 frame rate and selects direct playback for the session. HDR10+ also needs
 a compatible display and decoder, support on the host, and a shared
 10-bit HEVC or AV1 mode. Playback can fall back to HDR10 or SDR. The stream
 report records the selected mode and any HDR10+ metadata received.
+
+The decoder reads the stream's
+colour information. When the host also sends HDR10 mastering metadata on
+the control stream, Hestia passes it to the running Android decoder. Decoder
+support for this update varies. A rejected update leaves playback running.
 
 ### VA-API (Linux)
 
