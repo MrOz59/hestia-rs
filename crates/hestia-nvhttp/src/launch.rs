@@ -132,6 +132,8 @@ pub struct LaunchResponse {
     /// `rtsp://host:48010` or `rtspenc://host:48010`.
     pub session_url: String,
     pub resumed: bool,
+    /// Address that returned the launch response over pinned TLS.
+    pub authenticated_peer: Option<std::net::SocketAddr>,
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 //! that packetizes frames with FEC the way Sunshine/Hermes do.
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,7 @@ pub const CONNECT_DATA: u32 = 0x1234_5678;
 pub type ControlLog = Arc<Mutex<Vec<(u16, Vec<u8>)>>>;
 
 pub struct MockHost {
-    pub rtsp_port: u16,
+    pub rtsp_addr: SocketAddr,
     pub announce: Arc<Mutex<Option<String>>>,
     pub control_messages: ControlLog,
     stop: Arc<AtomicBool>,
@@ -35,22 +35,22 @@ fn be16(b: &[u8], at: usize) -> u16 {
 }
 
 impl MockHost {
-    /// Starts the host; it streams `frames` (Annex B) after the client's
-    /// START B and a video ping, then terminates the session gracefully.
-    pub fn start(key: [u8; 16], frames: Vec<Vec<u8>>, packet_size: usize) -> Self {
-        Self::spawn(key, frames, packet_size, true, None)
-    }
-
     /// Stops sending video after the given frames while audio and ENet continue.
     pub fn stall_video(key: [u8; 16], frames: Vec<Vec<u8>>, packet_size: usize) -> Self {
-        Self::spawn(key, frames, packet_size, false, None)
+        Self::spawn(Ipv4Addr::LOCALHOST.into(), key, frames, packet_size, false, None)
     }
 
     pub fn start_hdr(key: [u8; 16], hdr: [u8; 24]) -> Self {
-        Self::spawn(key, Vec::new(), 1392, false, Some(hdr))
+        Self::spawn(Ipv4Addr::LOCALHOST.into(), key, Vec::new(), 1392, false, Some(hdr))
+    }
+
+    /// Streams the frames after START B and a video ping, then ends gracefully.
+    pub fn start_on(addr: IpAddr, key: [u8; 16], frames: Vec<Vec<u8>>, packet_size: usize) -> Self {
+        Self::spawn(addr, key, frames, packet_size, true, None)
     }
 
     fn spawn(
+        addr: IpAddr,
         key: [u8; 16],
         frames: Vec<Vec<u8>>,
         packet_size: usize,
@@ -61,16 +61,16 @@ impl MockHost {
         let announce = Arc::new(Mutex::new(None));
         let control_messages = Arc::new(Mutex::new(Vec::new()));
 
-        let video = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let audio = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let ctl = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let video = UdpSocket::bind((addr, 0)).unwrap();
+        let audio = UdpSocket::bind((addr, 0)).unwrap();
+        let ctl = UdpSocket::bind((addr, 0)).unwrap();
         let ports = (
             audio.local_addr().unwrap().port(),
             video.local_addr().unwrap().port(),
             ctl.local_addr().unwrap().port(),
         );
-        let rtsp = TcpListener::bind("127.0.0.1:0").unwrap();
-        let rtsp_port = rtsp.local_addr().unwrap().port();
+        let rtsp = TcpListener::bind((addr, 0)).unwrap();
+        let rtsp_addr = rtsp.local_addr().unwrap();
 
         // RTSP
         {
@@ -317,7 +317,7 @@ impl MockHost {
         }
 
         Self {
-            rtsp_port,
+            rtsp_addr,
             announce,
             control_messages,
             stop,
