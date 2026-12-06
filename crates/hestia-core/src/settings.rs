@@ -236,7 +236,7 @@ pub struct StreamSettings {
     pub hdr_game_mapping: bool,
     pub audio: AudioLayout,
     pub play_audio_on_host: bool,
-    /// Require the host to encrypt both video and audio before starting.
+    /// Device policy that holds across hosts and quality profiles.
     pub require_encrypted_media: bool,
     /// Apollo/Hermes: stream from a virtual display matching this client.
     pub virtual_display: bool,

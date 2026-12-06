@@ -2186,7 +2186,7 @@ export component SettingsPage inherits Page {
                         }
                         SwitchRow {
                             label: "Require encrypted media";
-                            hint: "Start only if the host supports video and audio encryption.";
+                            hint: "For every host, start only if it supports video and audio encryption.";
                             checked <=> root.require-encrypted-media;
                             want-focus: root.at(root.media-encryption-row);
                             nav(k) => {
