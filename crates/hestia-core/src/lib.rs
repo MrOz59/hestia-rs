@@ -588,6 +588,7 @@ impl LaunchedSession {
                 StreamConfig::LAN_PACKET_SIZE
             },
             video_formats,
+            require_encrypted_media: self.settings.require_encrypted_media,
             hdr10plus_codecs: Vec::new(),
             hevc_dolby_vision: false,
             hdr_game_peak_nits: None,
@@ -1637,6 +1638,7 @@ pub fn add_stream_config_to_report(c: &hestia_stream::StreamConfig, decoder: &st
     r.field("Stream", "offered formats", format!("{:?}", c.video_formats));
     r.field("Stream", "packet size", c.packet_size);
     r.field("Stream", "remote (WAN)", c.streaming_remotely);
+    r.field("Stream", "require encrypted media", c.require_encrypted_media);
 }
 
 /// Adds what the RTSP handshake settled on to a report.
@@ -1663,6 +1665,18 @@ fn add_negotiated_to_report(n: &hestia_stream::rtsp::Negotiated, r: &mut report:
             if n.audio_encrypted { ", encrypted" } else { "" }
         ),
     );
+    use hestia_stream::sdp::{SS_ENC_CONTROL_V2, SS_ENC_VIDEO};
+    for (channel, protected, mode) in [
+        ("video protection", n.encryption_enabled & SS_ENC_VIDEO != 0, "AES-GCM"),
+        ("audio protection", n.audio_encrypted, "AES-CBC"),
+        (
+            "control protection",
+            n.encryption_enabled & SS_ENC_CONTROL_V2 != 0,
+            "AES-GCM",
+        ),
+    ] {
+        r.field("Negotiated", channel, if protected { mode } else { "unencrypted" });
+    }
     r.field("Negotiated", "encryption flags", format!("{:#x}", n.encryption_enabled));
     r.field(
         "Negotiated",

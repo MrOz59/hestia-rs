@@ -174,6 +174,7 @@ pub struct SettingsForm {
     pub hdr_game_mapping: bool,
     pub virtual_display: bool,
     pub host_audio: bool,
+    pub require_encrypted_media: bool,
     pub gamescope: bool,
     pub optimize: bool,
     pub clipboard: bool,

@@ -61,6 +61,7 @@ pub struct StreamConfig {
     pub video_formats: Vec<VideoFormat>,
     /// Codecs whose selected decoder and target display support in-band HDR10+.
     pub hdr10plus_codecs: Vec<VideoCodec>,
+    pub require_encrypted_media: bool,
     pub hevc_dolby_vision: bool,
     pub hdr_game_peak_nits: Option<u16>,
     pub audio_channels: u8,

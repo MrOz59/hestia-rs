@@ -1442,6 +1442,7 @@ export component SettingsPage inherits Page {
     in-out property <bool> hdr-game-mapping;
     in-out property <bool> virtual-display;
     in-out property <bool> host-audio;
+    in-out property <bool> require-encrypted-media;
     in-out property <bool> gamescope;
     in-out property <bool> optimize;
     in-out property <bool> clipboard;
@@ -1521,6 +1522,7 @@ export component SettingsPage inherits Page {
     property <int> hdr10plus-row: 41;
     property <int> dolby-vision-row: 42;
     property <int> hdr-game-mapping-row: 43;
+    property <int> media-encryption-row: 44;
     property <string> custom-text;
     property <string> profile-text;
     private property <float> minimum-bitrate: 0.5;
@@ -1531,7 +1533,8 @@ export component SettingsPage inherits Page {
     // order: Theme (36), loading screen (37, 38), 0…3, Frame pacing (35), 4,
     // Metered bitrate (24), Codec (5), HDR (6), HDR10+ (41), Dolby Vision (42),
     // HDR10 game tone mapping (43), Speakers (15),
-    // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28), 9…14, 16…18,
+    // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28), 9…14,
+    // Host audio (16), Media encryption (44), Optimize (17), 18,
     // saved profiles (100…), keyboard shortcuts (25…27), Report (20),
     // Statistics overlay (40), 21…23, then Debug (31…33) once unlocked.
     property <int> nav: -1;
@@ -1600,6 +1603,8 @@ export component SettingsPage inherits Page {
             && i != 15 && (i != 18 || root.host-name != "");
     }
     pure function step(from: int, dir: int) -> int {
+        if (from == root.media-encryption-row) { return dir > 0 ? 17 : 16; }
+        if ((from == 16 && dir > 0) || (from == 17 && dir < 0)) { return root.media-encryption-row; }
         if (from == root.theme-row) { return dir > 0 ? root.launch-row : root.theme-row; }
         if (from == root.launch-row) { return dir > 0 ? root.preview-row : root.theme-row; }
         if (from == root.preview-row) { return dir > 0 ? 0 : root.launch-row; }
@@ -2177,6 +2182,18 @@ export component SettingsPage inherits Page {
                             }
                             entered => {
                                 root.nav = 16;
+                            }
+                        }
+                        SwitchRow {
+                            label: "Require encrypted media";
+                            hint: "For every host, start only if it supports video and audio encryption.";
+                            checked <=> root.require-encrypted-media;
+                            want-focus: root.at(root.media-encryption-row);
+                            nav(k) => {
+                                return root.move(root.media-encryption-row, k);
+                            }
+                            entered => {
+                                root.nav = root.media-encryption-row;
                             }
                         }
                         SwitchRow {
