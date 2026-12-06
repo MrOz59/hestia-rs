@@ -8,6 +8,9 @@ use hestia_crypto::stream::{gcm_decrypt, gcm_encrypt};
 
 const RATES: [u32; 3] = [50, 75, 100];
 const INTERVAL_MS: u64 = 400;
+const START_MARKER: &[u8; 8] = b"HSPROBE2";
+const TAG_SIZE: usize = 16;
+const PROOF_SIZE: usize = TAG_SIZE + START_MARKER.len();
 
 #[derive(Debug, Clone, Copy)]
 pub struct Sample {
@@ -28,17 +31,17 @@ impl Sample {
             let p95 = (deltas.len() * 95).div_ceil(100) - 1;
             (deltas[p95] - path_baseline) as f64 / 1000.0
         };
-        let duration_ms = arrivals
-            .iter()
-            .map(|&(tx, _)| tx)
-            .max()
-            .zip(arrivals.iter().map(|&(tx, _)| tx).min())
-            .map_or(INTERVAL_MS, |(last, first)| {
-                INTERVAL_MS.max(u64::from(last - first) / 1000)
-            });
+        let span = |samples: &mut dyn Iterator<Item = u64>| {
+            let first = samples.next()?;
+            let (min, max) = samples.fold((first, first), |(min, max), value| (min.min(value), max.max(value)));
+            Some(max - min)
+        };
+        let send_span = span(&mut arrivals.iter().map(|&(tx, _)| u64::from(tx))).unwrap_or_default();
+        let receive_span = span(&mut arrivals.iter().map(|&(_, rx)| rx)).unwrap_or_default();
+        let duration_us = (INTERVAL_MS * 1000).max(send_span).max(receive_span);
         Self {
             offered_kbps,
-            received_kbps: (u64::from(observed) * u64::from(packet_size) * 8 / duration_ms) as u32,
+            received_kbps: (u64::from(observed) * u64::from(packet_size) * 8000 / duration_us) as u32,
             lost_percent: f64::from(expected - observed) / f64::from(expected) * 100.0,
             delay_variation_p95_ms,
         }
@@ -121,32 +124,48 @@ pub fn measure(
     socket.set_read_timeout(Some(Duration::from_millis(75)))?;
     let mut iv = [0u8; 12];
     iv[11] = b'C';
-    let (body, tag) = gcm_encrypt(&key, &iv, b"HSPROBE1");
-    let mut challenge = tag.to_vec();
-    challenge.extend_from_slice(&body);
+    let (body, tag) = gcm_encrypt(&key, &iv, START_MARKER);
+    let mut start = tag.to_vec();
+    start.extend_from_slice(&body);
+    let mut challenge_iv = [0u8; 12];
+    challenge_iv[11] = b'S';
+    let mut answer_iv = [0u8; 12];
+    answer_iv[11] = b'A';
 
     let total: u32 = packets.iter().sum();
     let mut seen = vec![false; total as usize];
     let mut received = 0;
     let mut samples: [Vec<(u32, u64)>; 3] = std::array::from_fn(|_| Vec::new());
     let mut first_reply = None;
+    let mut answer: Option<Vec<u8>> = None;
     let mut buffer = vec![0u8; packet_size as usize + 1];
     let started = Instant::now();
-    socket.send(&challenge)?;
+    socket.send(&start)?;
     iv[11] = b'H';
     while started.elapsed() < Duration::from_secs(3) && received < total {
         let size = match socket.recv(&mut buffer) {
             Ok(size) => size,
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                if first_reply.is_none() && started.elapsed() < Duration::from_secs(1) {
-                    socket.send(&challenge)?;
+                if received == 0 && started.elapsed() < Duration::from_millis(1500) {
+                    socket.send(answer.as_deref().unwrap_or(&start))?;
                 }
                 continue;
             }
             Err(e) => return Err(e),
         };
         let received_at = started.elapsed().as_micros() as u64;
-        if size != packet_size as usize {
+        if size == PROOF_SIZE && answer.is_none() {
+            if let Some(token) = gcm_decrypt(&key, &challenge_iv, &buffer[TAG_SIZE..size], &buffer[..TAG_SIZE]) {
+                first_reply = Some(received_at);
+                let (body, tag) = gcm_encrypt(&key, &answer_iv, &token);
+                let mut proof = tag.to_vec();
+                proof.extend_from_slice(&body);
+                socket.send(&proof)?;
+                answer = Some(proof);
+            }
+            continue;
+        }
+        if answer.is_none() || size != packet_size as usize {
             continue;
         }
         let seq = u32::from_be_bytes(buffer[..4].try_into().unwrap());
@@ -158,7 +177,6 @@ pub fn measure(
             continue;
         };
         let sent_at = u32::from_be_bytes(plain[..4].try_into().unwrap());
-        first_reply.get_or_insert(received_at);
         seen[seq as usize] = true;
         received += 1;
         let stage = if seq < packets[0] {
@@ -170,12 +188,14 @@ pub fn measure(
         };
         samples[stage].push((sent_at, received_at));
     }
-    let first_reply = first_reply.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "no authenticated UDP probe packets reached this client",
-        )
-    })?;
+    if received == 0 {
+        let detail = if first_reply.is_some() {
+            "authenticated UDP challenge arrived, but no bandwidth samples followed"
+        } else {
+            "no authenticated UDP probe reply reached this client"
+        };
+        return Err(io::Error::new(io::ErrorKind::TimedOut, detail));
+    }
     let path_baseline = samples
         .iter()
         .flatten()
@@ -184,7 +204,7 @@ pub fn measure(
         .unwrap_or_default();
     Ok(ProbeReport {
         ipv6: peer.is_ipv6(),
-        first_reply_ms: first_reply as f64 / 1000.0,
+        first_reply_ms: first_reply.unwrap_or_default() as f64 / 1000.0,
         packet_size,
         samples: std::array::from_fn(|i| Sample::assess(rates[i], packets[i], packet_size, &samples[i], path_baseline)),
     })
@@ -214,6 +234,14 @@ mod tests {
             samples: [good, overloaded, good],
         };
         assert_eq!(report.suggested_kbps(), Some(9600));
+    }
+
+    #[test]
+    fn goodput_accounts_for_arrivals_spread_by_queueing() {
+        let sample = Sample::assess(20_000, 2, 1024, &[(0, 1000), (390_000, 801_000)], 1000);
+        assert_eq!(sample.received_kbps, 20);
+        assert_eq!(sample.lost_percent, 0.0);
+        assert_eq!(sample.delay_variation_p95_ms, 410.0);
     }
 
     #[test]
