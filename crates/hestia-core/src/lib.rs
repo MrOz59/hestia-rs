@@ -542,8 +542,11 @@ impl LaunchedSession {
     pub fn stream_config(&self, decoder_formats: &[hestia_stream::VideoFormat]) -> Result<hestia_stream::StreamConfig> {
         use hestia_stream::{SessionUrl, StreamConfig, VideoCodec, is_private_address};
 
-        let session_url = SessionUrl::parse(&self.response.session_url, &self.host.address)
+        let mut session_url = SessionUrl::parse(&self.response.session_url, &self.host.address)
             .map_err(|e| CoreError::Invalid(format!("bad session URL {:?}: {e}", self.response.session_url)))?;
+        if let Some(peer) = self.response.authenticated_peer {
+            session_url.use_authenticated_peer(&self.host.address, peer);
+        }
         let remote_ip = session_url.host.parse::<std::net::IpAddr>().ok().or_else(|| {
             use std::net::ToSocketAddrs;
             (session_url.host.as_str(), session_url.port)
@@ -1721,6 +1724,7 @@ mod tests {
             response: LaunchResponse {
                 session_url: url.into(),
                 resumed: false,
+                authenticated_peer: None,
             },
             server_info: ServerInfo {
                 codec_mode_support: 0x0101,

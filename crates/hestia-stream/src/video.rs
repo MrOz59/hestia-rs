@@ -775,6 +775,7 @@ fn contains_hevc_hdr10plus(mut data: &[u8]) -> bool {
 pub struct VideoConfig {
     pub report_fec: bool,
     pub remote: SocketAddr,
+    pub local: Option<SocketAddr>,
     pub ping_payload: Option<[u8; 16]>,
     pub packet_size: u32,
     pub format: VideoFormat,
@@ -938,6 +939,13 @@ pub struct VideoReceiver {
 }
 
 pub fn bind_udp(remote: &SocketAddr) -> io::Result<UdpSocket> {
+    bind_udp_from(remote, None)
+}
+
+pub(crate) fn bind_udp_from(remote: &SocketAddr, local: Option<SocketAddr>) -> io::Result<UdpSocket> {
+    if let Some(local) = local {
+        return UdpSocket::bind(crate::rtsp::media_source(local, *remote));
+    }
     let bind: SocketAddr = match remote.ip() {
         IpAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         IpAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
@@ -1026,7 +1034,7 @@ impl VideoReceiver {
         sink.set_hevc_dolby_vision(cfg.hevc_dolby_vision);
         sink.setup(cfg.format, cfg.width, cfg.height, cfg.fps)
             .map_err(|e| io::Error::other(format!("video decoder setup failed: {e}")))?;
-        let socket = bind_udp(&cfg.remote)?;
+        let socket = bind_udp_from(&cfg.remote, cfg.local)?;
         match set_recv_buffer(&socket, VIDEO_RECV_BUFFER) {
             // Linux reports twice the usable size (bookkeeping included).
             Ok(got) => info!("video receive buffer: {} KiB", got / 1024),

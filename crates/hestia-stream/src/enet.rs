@@ -188,10 +188,20 @@ fn seq_before(a: u16, b: u16) -> bool {
 impl EnetClient {
     /// Connects and waits for the handshake to complete.
     pub fn connect(remote: SocketAddr, channel_count: usize, data: u32, timeout: Duration) -> io::Result<Self> {
-        let bind: SocketAddr = match remote.ip() {
+        Self::connect_from(remote, None, channel_count, data, timeout)
+    }
+
+    pub(crate) fn connect_from(
+        remote: SocketAddr,
+        local: Option<SocketAddr>,
+        channel_count: usize,
+        data: u32,
+        timeout: Duration,
+    ) -> io::Result<Self> {
+        let bind = local.unwrap_or_else(|| match remote.ip() {
             IpAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
             IpAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
-        };
+        });
         let socket = UdpSocket::bind(bind)?;
         socket.set_nonblocking(true)?;
         let channel_count = channel_count.clamp(1, 255);
