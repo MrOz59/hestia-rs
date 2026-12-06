@@ -6,6 +6,10 @@ use std::time::{Duration, Instant};
 
 use hestia_crypto::stream::{gcm_decrypt, gcm_encrypt};
 
+/// Keep the bandwidth test bounded independently of the stream setting.
+pub const MIN_RATE_KBPS: u32 = 1_000;
+pub const MAX_RATE_KBPS: u32 = 100_000;
+
 const RATES: [u32; 3] = [50, 75, 100];
 const INTERVAL_MS: u64 = 400;
 const START_MARKER: &[u8; 8] = b"HSPROBE2";
@@ -55,6 +59,7 @@ pub struct ProbeReport {
     pub ipv6: bool,
     pub first_reply_ms: f64,
     pub packet_size: u32,
+    pub requested_kbps: u32,
     pub samples: [Sample; 3],
 }
 
@@ -66,6 +71,14 @@ impl ProbeReport {
             self.packet_size,
             self.first_reply_ms,
         )];
+        let tested_kbps = self.samples[2].offered_kbps;
+        if self.requested_kbps != tested_kbps {
+            lines.push(format!(
+                "Requested {:.1} Mbps · tested {:.1} Mbps within the supported test range",
+                f64::from(self.requested_kbps) / 1000.0,
+                f64::from(tested_kbps) / 1000.0,
+            ));
+        }
         lines.extend(self.samples.iter().map(|sample| {
             format!(
                 "{:.1} Mbps tested · {:.1} Mbps received · {:.1}% lost · {:.1} ms p95 delay variation",
@@ -108,7 +121,7 @@ pub fn measure(
 ) -> io::Result<ProbeReport> {
     let rates = RATES.map(|percent| bitrate_kbps.saturating_mul(percent) / 100);
     if !matches!(packet_size, 1024 | 1392)
-        || !(1000..=100000).contains(&bitrate_kbps)
+        || !(MIN_RATE_KBPS..=MAX_RATE_KBPS).contains(&bitrate_kbps)
         || interval_ms != INTERVAL_MS
         || peer.port() == 0
         || packets
@@ -208,6 +221,7 @@ pub fn measure(
         ipv6: peer.is_ipv6(),
         first_reply_ms: first_reply.unwrap_or_default() as f64 / 1000.0,
         packet_size,
+        requested_kbps: bitrate_kbps,
         samples: std::array::from_fn(|i| Sample::assess(rates[i], packets[i], packet_size, &samples[i], path_baseline)),
     })
 }
@@ -234,6 +248,7 @@ mod tests {
             ipv6: false,
             first_reply_ms: 5.0,
             packet_size: 1024,
+            requested_kbps: 12_000,
             samples: [good, overloaded, good],
         };
         assert_eq!(report.suggested_kbps(), Some(9600));
@@ -266,9 +281,29 @@ mod tests {
             ipv6: true,
             first_reply_ms: 1.0,
             packet_size,
+            requested_kbps: 1_000,
             samples,
         };
         assert_eq!(report.suggested_kbps(), Some(800));
+    }
+
+    #[test]
+    fn a_capped_test_reports_the_configured_and_tested_rates() {
+        let good = Sample {
+            offered_kbps: MAX_RATE_KBPS,
+            received_kbps: MAX_RATE_KBPS,
+            lost_percent: 0.0,
+            delay_variation_p95_ms: 0.0,
+            scheduled_kbps: MAX_RATE_KBPS,
+        };
+        let report = ProbeReport {
+            ipv6: false,
+            first_reply_ms: 1.0,
+            packet_size: 1024,
+            requested_kbps: 150_000,
+            samples: [good; 3],
+        };
+        assert!(report.summary()[1].contains("Requested 150.0 Mbps · tested 100.0 Mbps"));
     }
 
     #[test]

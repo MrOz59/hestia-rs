@@ -1395,14 +1395,19 @@ impl HestiaClient {
         bitrate_kbps: u32,
         packet_size: u32,
     ) -> Result<hestia_stream::media_probe::ProbeReport> {
+        use hestia_stream::media_probe::{self, MAX_RATE_KBPS, MIN_RATE_KBPS};
+
+        let tested_kbps = bitrate_kbps.clamp(MIN_RATE_KBPS, MAX_RATE_KBPS);
         let (peer, offer) = self
-            .with_api(id, |api| api.start_media_probe(bitrate_kbps, packet_size))?
+            .with_api(id, |api| api.start_media_probe(tested_kbps, packet_size))?
             .map_err(|e| CoreError::Invalid(format!("could not start bandwidth test: {e}")))?;
         let key: [u8; 16] = hestia_crypto::hex::decode(&offer.key)
             .and_then(|bytes| bytes.try_into().ok())
             .ok_or_else(|| CoreError::Invalid("invalid media probe key".into()))?;
-        hestia_stream::media_probe::measure(peer, key, offer.packets, offer.interval_ms, bitrate_kbps, packet_size)
-            .map_err(|e| CoreError::Invalid(format!("media test failed: {e}")))
+        let mut report = media_probe::measure(peer, key, offer.packets, offer.interval_ms, tested_kbps, packet_size)
+            .map_err(|e| CoreError::Invalid(format!("media test failed: {e}")))?;
+        report.requested_kbps = bitrate_kbps;
+        Ok(report)
     }
 
     /// Runs `f` with a Hestia API handle for the host.
