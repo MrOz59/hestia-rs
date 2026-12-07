@@ -376,6 +376,9 @@ impl View for SlintView<'_> {
     fn set_stream_stats(&self, text: String) {
         self.0.set_stream_stats(text.into());
     }
+    fn set_stream_stats_position(&self, position: i32) {
+        self.0.set_stream_stats_position(position);
+    }
     fn set_stream_status(&self, text: String) {
         self.0.set_stream_status(text.into());
     }
@@ -501,6 +504,8 @@ impl View for SlintView<'_> {
         w.set_cfg_optimize(form.optimize);
         w.set_cfg_clipboard(form.clipboard);
         w.set_cfg_show_stats_overlay(form.show_stats_overlay);
+        w.set_cfg_stats_layout(form.stats_layout);
+        w.set_cfg_stats_position(form.stats_position);
         w.set_cfg_show_report(form.show_report);
         w.set_cfg_show_menu_button(form.show_menu_button);
         w.set_cfg_hardware_decoding(form.hardware_decoding);
@@ -536,6 +541,8 @@ impl View for SlintView<'_> {
             optimize: w.get_cfg_optimize(),
             clipboard: w.get_cfg_clipboard(),
             show_stats_overlay: w.get_cfg_show_stats_overlay(),
+            stats_layout: w.get_cfg_stats_layout(),
+            stats_position: w.get_cfg_stats_position(),
             show_report: w.get_cfg_show_report(),
             show_menu_button: w.get_cfg_show_menu_button(),
             hardware_decoding: w.get_cfg_hardware_decoding(),

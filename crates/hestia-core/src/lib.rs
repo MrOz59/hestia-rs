@@ -47,8 +47,8 @@ pub use hestia_stream::MediaEncryptionPolicy;
 pub use hostaddr::HostAddress;
 pub use presets::Preset;
 pub use settings::{
-    AudioLayout, CodecPreference, FramePacing, LaunchMode, StreamOrientation, StreamSettings, TouchMode, VideoRange,
-    VideoScale,
+    AudioLayout, CodecPreference, FramePacing, LaunchMode, StatsLayout, StatsPosition, StreamOrientation,
+    StreamSettings, TouchMode, VideoRange, VideoScale,
 };
 pub use store::{DebugOptions, Store};
 

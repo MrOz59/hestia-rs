@@ -179,6 +179,8 @@ pub struct SettingsForm {
     pub optimize: bool,
     pub clipboard: bool,
     pub show_stats_overlay: bool,
+    pub stats_layout: i32,
+    pub stats_position: i32,
     pub show_report: bool,
     pub show_menu_button: bool,
     pub hardware_decoding: bool,
@@ -301,6 +303,7 @@ pub trait View {
     /// Asks the toolkit to render the window again soon.
     fn request_redraw(&self);
     fn set_stream_stats(&self, text: String);
+    fn set_stream_stats_position(&self, position: i32);
     fn set_stream_status(&self, text: String);
     /// The stream's picture is on the direct video surface behind the
     /// window: the stream view leaves its area clear.

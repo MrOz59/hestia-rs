@@ -221,6 +221,49 @@ impl StreamOrientation {
     }
 }
 
+/// How metrics are arranged in the in-stream statistics overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StatsLayout {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+impl StatsLayout {
+    pub const ALL: [Self; 2] = [Self::Horizontal, Self::Vertical];
+}
+
+/// Anchor for the in-stream statistics overlay, in row-major display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StatsPosition {
+    #[default]
+    TopLeft,
+    TopCenter,
+    TopRight,
+    MiddleLeft,
+    Center,
+    MiddleRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl StatsPosition {
+    pub const ALL: [Self; 9] = [
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::TopRight,
+        Self::MiddleLeft,
+        Self::Center,
+        Self::MiddleRight,
+        Self::BottomLeft,
+        Self::BottomCenter,
+        Self::BottomRight,
+    ];
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StreamSettings {
@@ -252,6 +295,8 @@ pub struct StreamSettings {
     pub touch_trackpad: bool,
     /// Show the live statistics overlay when a stream starts.
     pub show_stats_overlay: bool,
+    pub stats_layout: StatsLayout,
+    pub stats_position: StatsPosition,
     /// Show the session report (stats + logs) when a stream ends.
     pub show_stream_report: bool,
     /// Preset that produced resolution/fps/bitrate (Custom once edited).
@@ -315,6 +360,8 @@ impl Default for StreamSettings {
             clipboard_sync: false,
             touch_trackpad: true,
             show_stats_overlay: true,
+            stats_layout: StatsLayout::default(),
+            stats_position: StatsPosition::default(),
             show_stream_report: true,
             preset: crate::Preset::Custom,
             video_scale: VideoScale::Fit,
@@ -434,6 +481,8 @@ mod tests {
         assert_eq!(partial.frame_pacing, FramePacing::MinLatency);
         assert_eq!(partial.bitrate_for_network(true), partial.bitrate_kbps);
         assert!(partial.show_stats_overlay);
+        assert_eq!(partial.stats_layout, StatsLayout::Horizontal);
+        assert_eq!(partial.stats_position, StatsPosition::TopLeft);
         assert!(!partial.show_stream_report);
     }
 

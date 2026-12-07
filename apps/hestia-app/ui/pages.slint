@@ -1450,6 +1450,8 @@ export component SettingsPage inherits Page {
     in property <string> data-dir;
     in property <string> version;
     in-out property <bool> show-stats-overlay;
+    in-out property <int> stats-layout;
+    in-out property <int> stats-position;
     in-out property <bool> show-report;
     in-out property <bool> show-menu-button;
     in-out property <bool> hardware-decoding;
@@ -1519,6 +1521,10 @@ export component SettingsPage inherits Page {
     property <int> launch-row: 37;
     property <int> preview-row: 38;
     property <int> statistics-row: 40;
+    property <int> stats-layout-row: 45;
+    property <int> stats-position-row: 46;
+    property <[string]> stats-layout-names: ["Horizontal", "Vertical"];
+    property <[string]> stats-position-names: ["Top left", "Top center", "Top right", "Middle left", "Center", "Middle right", "Bottom left", "Bottom center", "Bottom right"];
     property <int> hdr10plus-row: 41;
     property <int> dolby-vision-row: 42;
     property <int> hdr-game-mapping-row: 43;
@@ -1537,7 +1543,7 @@ export component SettingsPage inherits Page {
     // 7, Direct video (19), 8, Allow tearing (34), Video through losses (28), 9…14,
     // Host audio (16), Media encryption (44), Optimize (17), 18,
     // saved profiles (100…), keyboard shortcuts (25…27), Report (20),
-    // Statistics overlay (40), 21…23, then Debug (31…33) once unlocked.
+    // Statistics overlay (40, 45, 46), 21…23, then Debug (31…33) once unlocked.
     property <int> nav: -1;
     focus-first => {
         if (root.nav == -1) {
@@ -1628,8 +1634,11 @@ export component SettingsPage inherits Page {
         if (dir > 0 && (from == 8 || (from == 7 && !root.valid(8)))) { return !root.android ? 34 : 28; }
         if (from == 9 && dir < 0) { return 28; }
         if (root.mediacodec && ((from == 7 && dir > 0) || (from == 8 && dir < 0))) { return 19; }
-        if (from == root.statistics-row) { return dir > 0 ? 21 : 20; }
-        if ((from == 20 && dir > 0) || (from == 21 && dir < 0)) { return root.statistics-row; }
+        if (from == root.statistics-row) { return dir > 0 ? root.stats-layout-row : 20; }
+        if (from == root.stats-layout-row) { return dir > 0 ? root.stats-position-row : root.statistics-row; }
+        if (from == root.stats-position-row) { return dir > 0 ? 21 : root.stats-layout-row; }
+        if (from == 20 && dir > 0) { return root.statistics-row; }
+        if (from == 21 && dir < 0) { return root.stats-position-row; }
         let p = root.pos(from) + dir;
         let last = 22 + root.profile-count + root.shortcut-count + root.debug-count;
         if (p < 0 || p > last) {
@@ -1695,6 +1704,10 @@ export component SettingsPage inherits Page {
             root.frame-pacing = i;
         } else if (id == root.media-encryption-row) {
             root.media-encryption = i;
+        } else if (id == root.stats-layout-row) {
+            root.stats-layout = i;
+        } else if (id == root.stats-position-row) {
+            root.stats-position = i;
         } else if (id == root.theme-row) {
             if (i < root.theme-names.length) {
                 root.theme = i;
@@ -2338,6 +2351,24 @@ export component SettingsPage inherits Page {
                                 root.nav = root.statistics-row;
                             }
                         }
+                        ChoiceRow {
+                            label: "Overlay layout";
+                            options: root.stats-layout-names;
+                            index <=> root.stats-layout;
+                            want-focus: root.at(root.stats-layout-row);
+                            nav(k) => { return root.move(root.stats-layout-row, k); }
+                            entered => { root.nav = root.stats-layout-row; }
+                            open => { root.sheet = root.stats-layout-row; }
+                        }
+                        ChoiceRow {
+                            label: "Overlay position";
+                            options: root.stats-position-names;
+                            index <=> root.stats-position;
+                            want-focus: root.at(root.stats-position-row);
+                            nav(k) => { return root.move(root.stats-position-row, k); }
+                            entered => { root.nav = root.stats-position-row; }
+                            open => { root.sheet = root.stats-position-row; }
+                        }
                         ActionRow {
                             label: "Last stream report";
                             icon: "report";
@@ -2495,14 +2526,17 @@ export component SettingsPage inherits Page {
         title: root.sheet == root.theme-row ? "Theme" : root.sheet == root.launch-row ? "Loading screen animation"
             : root.sheet == 0 ? "Preset" : root.sheet == 1 ? "Resolution" : root.sheet == 3 ? "Frame rate"
             : root.sheet == root.media-encryption-row ? "Media encryption (all hosts)"
+            : root.sheet == root.stats-layout-row ? "Overlay layout" : root.sheet == root.stats-position-row ? "Overlay position"
             : root.sheet == 5 ? "Codec" : root.sheet == 9 ? "Picture" : root.sheet == 10 ? "Orientation" : root.sheet == 35 ? "Video frame pacing" : "Speakers";
         options: root.sheet == root.theme-row ? root.theme-menu : root.sheet == root.launch-row ? root.launch-styles
             : root.sheet == 0 ? root.preset-names : root.sheet == 1 ? root.resolution-options : root.sheet == 3 ? root.fps-options
             : root.sheet == root.media-encryption-row ? root.media-encryption-names
+            : root.sheet == root.stats-layout-row ? root.stats-layout-names : root.sheet == root.stats-position-row ? root.stats-position-names
             : root.sheet == 5 ? root.codec-names : root.sheet == 9 ? root.scale-names : root.sheet == 10 ? root.orientation-names : root.sheet == 35 ? root.pacing-names : root.speaker-names;
         current: root.sheet == root.theme-row ? root.theme : root.sheet == root.launch-row ? root.launch-style
             : root.sheet == 0 ? root.preset : root.sheet == 1 ? root.resolution : root.sheet == 3 ? root.fps
             : root.sheet == root.media-encryption-row ? root.media-encryption
+            : root.sheet == root.stats-layout-row ? root.stats-layout : root.sheet == root.stats-position-row ? root.stats-position
             : root.sheet == 5 ? root.codec : root.sheet == 9 ? root.video-scale : root.sheet == 10 ? root.orientation : root.sheet == 35 ? root.frame-pacing : root.audio;
         picked(i) => {
             root.choose(root.sheet, i);
