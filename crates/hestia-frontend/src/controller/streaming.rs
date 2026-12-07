@@ -12,7 +12,7 @@ use hestia_core::shortcuts::{ShortcutAction, Shortcuts};
 use hestia_core::stream::input::Modifiers;
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
 use hestia_core::{LaunchedSession, ManagedStream, StreamHost};
-use hestia_core::{TouchMode, VideoRange};
+use hestia_core::{StatsLayout, TouchMode, VideoRange};
 use hestia_media::{DecodeStats, DecodingSink};
 use log::{info, warn};
 
@@ -304,6 +304,7 @@ struct Listener {
     decode: Arc<DecodeStats>,
     /// "1920×1080 H264" etc.
     label: String,
+    stats_layout: StatsLayout,
     last: Mutex<Option<Totals>>,
     diagnosis: Mutex<diagnosis::DiagnosisTracker>,
     report: SharedReport,
@@ -504,22 +505,7 @@ impl Listener {
     }
 
     fn stats_line(&self, s: &StatsSample, verdict: &diagnosis::Diagnosis) -> String {
-        let rates = match s.direct_release_fps {
-            Some(fps) => format!("{:.0} in / {fps:.0} released fps", s.fps),
-            None => format!("{:.0} fps", s.decoded_fps.unwrap_or(s.fps)),
-        };
-        let mut line = format!(
-            "{}  ·  {rates}  ·  {:.1} Mbps  ·  RTT {} ms  ·  decode {:.1} ms{}  ·  FEC {}  ·  lost {}  ·  IDR skips {}  ·  client drops {}",
-            self.label,
-            s.mbps,
-            s.rtt_ms,
-            s.decode_ms.unwrap_or(0.0),
-            s.host_ms.map(|h| format!("  ·  host {h:.1} ms")).unwrap_or_default(),
-            s.fec_recovered,
-            s.lost_frames,
-            s.dropped_waiting_idr,
-            s.dropped.unwrap_or(0),
-        );
+        let mut line = format_stats(&self.label, s, self.stats_layout);
         let mut spikes = self.spikes.lock().unwrap_or_else(|p| p.into_inner());
         spikes.record(verdict.bottleneck);
         if verdict.bottleneck != Bottleneck::None {
@@ -530,6 +516,30 @@ impl Listener {
         }
         line
     }
+}
+
+fn format_stats(label: &str, sample: &StatsSample, layout: StatsLayout) -> String {
+    let rates = match sample.direct_release_fps {
+        Some(fps) => format!("{:.0} in / {fps:.0} released fps", sample.fps),
+        None => format!("{:.0} fps", sample.decoded_fps.unwrap_or(sample.fps)),
+    };
+    let metrics = [
+        Some(label.to_owned()),
+        Some(rates),
+        Some(format!("{:.1} Mbps", sample.mbps)),
+        Some(format!("RTT {} ms", sample.rtt_ms)),
+        Some(format!("decode {:.1} ms", sample.decode_ms.unwrap_or(0.0))),
+        sample.host_ms.map(|ms| format!("host {ms:.1} ms")),
+        Some(format!("FEC {}", sample.fec_recovered)),
+        Some(format!("lost {}", sample.lost_frames)),
+        Some(format!("IDR skips {}", sample.dropped_waiting_idr)),
+        Some(format!("client drops {}", sample.dropped.unwrap_or(0))),
+    ];
+    let separator = match layout {
+        StatsLayout::Horizontal => "  ·  ",
+        StatsLayout::Vertical => "\n",
+    };
+    metrics.into_iter().flatten().collect::<Vec<_>>().join(separator)
 }
 
 impl SessionListener for Listener {
@@ -709,6 +719,7 @@ impl Controller {
             generation,
             decode: decode.clone(),
             label: size.clone(),
+            stats_layout: launched.settings.stats_layout,
             last: Mutex::new(None),
             diagnosis: Mutex::default(),
             report: session_report.clone(),
@@ -743,6 +754,7 @@ impl Controller {
         let (width, height) = (config.width, config.height);
         let scale = launched.settings.video_scale;
         let show_stats_overlay = launched.settings.show_stats_overlay;
+        let stats_position = launched.settings.stats_position;
         if direct {
             platform::set_direct_video(true, width, height, config.fps, scale);
         }
@@ -752,6 +764,7 @@ impl Controller {
             ui.set_stream_source_size(width, height);
             ui.set_stream_video_scale(scale.index());
             ui.set_stream_show_stats(show_stats_overlay);
+            ui.set_stream_stats_position(stats_position as i32);
             ui.set_stream_status("Waiting for video…".into());
         });
         // The counting playback sink, held silent until the reveal.

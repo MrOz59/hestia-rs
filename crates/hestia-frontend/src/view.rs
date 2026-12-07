@@ -235,6 +235,8 @@ pub fn settings_form(s: &StreamSettings, native: Option<(u32, u32, u32)>) -> Set
         optimize: s.optimize_game_settings,
         clipboard: s.clipboard_sync,
         show_stats_overlay: s.show_stats_overlay,
+        stats_layout: s.stats_layout as i32,
+        stats_position: s.stats_position as i32,
         show_report: s.show_stream_report,
         show_menu_button: s.show_menu_button,
         hardware_decoding: s.hardware_decoding,
@@ -301,6 +303,14 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
         optimize_game_settings: form.optimize,
         clipboard_sync: form.clipboard,
         show_stats_overlay: form.show_stats_overlay,
+        stats_layout: hestia_core::StatsLayout::ALL
+            .get(form.stats_layout as usize)
+            .copied()
+            .unwrap_or(base.stats_layout),
+        stats_position: hestia_core::StatsPosition::ALL
+            .get(form.stats_position as usize)
+            .copied()
+            .unwrap_or(base.stats_position),
         show_stream_report: form.show_report,
         show_menu_button: form.show_menu_button,
         hardware_decoding: form.hardware_decoding,
@@ -392,6 +402,8 @@ mod mode_tests {
         s.frame_pacing = hestia_core::FramePacing::Balanced;
         s.show_video_through_loss = true;
         s.show_stats_overlay = false;
+        s.stats_layout = StatsLayout::Vertical;
+        s.stats_position = StatsPosition::BottomCenter;
         s.orientation = hestia_core::StreamOrientation::Portrait;
         s.launch_mode = LaunchMode::Gamescope;
         s.media_encryption = MediaEncryptionPolicy::Require;

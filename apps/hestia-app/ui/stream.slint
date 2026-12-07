@@ -169,6 +169,8 @@ export component StreamView inherits Rectangle {
     // The picture is on the direct video surface behind the window.
     in property <bool> direct-video: false;
     in property <string> stats;
+    // The nine screen positions in row-major order, starting at top left.
+    in property <int> stats-position;
     // Shown over the video while there is no picture yet.
     in property <string> status;
     // What's streaming, for the menu's header: the app and the host.
@@ -204,6 +206,8 @@ export component StreamView inherits Rectangle {
     in-out property <bool> keyboard-open: false;
     // Always show the menu button (otherwise Back / Escape open the menu).
     in property <bool> show-menu-button: true;
+    property <length> menu-button-left: root.pad-visible && !root.keyboard-open
+        ? (root.width - Theme.control-height) / 2 : root.width - Theme.control-height - 12px;
     // Whether "Keyboard" opens an on-screen keyboard (phones).
     in property <bool> soft-keyboard: false;
     // Short-lived note at the bottom (e.g. how Hermes serves the stream).
@@ -532,14 +536,23 @@ export component StreamView inherits Rectangle {
         }
     }
 
-    if !root.picture-in-picture && root.show-stats && root.stats != "" && !root.keyboard-open: Rectangle {
-        x: 12px;
-        // Under the menu button when the controller puts it in the middle.
-        y: root.pad-visible && root.show-menu-button ? Theme.control-height + 20px : 12px;
-        // Wraps on narrow screens instead of running under the menu button.
-        property <length> max-w: root.width - 84px;
-        width: Theme.compact ? self.max-w : Math.min(stats-text.preferred-width + 24px, self.max-w);
-        height: stats-text.preferred-height + 14px;
+    if !root.picture-in-picture && root.show-stats && root.stats != "" && !root.keyboard-open: stats-overlay := Rectangle {
+        property <int> column: Math.mod(root.stats-position, 3);
+        property <bool> menu-visible: root.show-menu-button && !root.menu-open;
+        // Leave room beside the right-hand menu button for the default anchor.
+        property <length> right-margin: root.stats-position == 0 && self.menu-visible && !root.pad-visible
+            ? Theme.control-height + 18px : 12px;
+        property <length> top-margin: self.menu-visible && root.stats-position < 6
+            && self.x < root.menu-button-left + Theme.control-height + 6px
+            && self.x + self.width > root.menu-button-left - 6px
+            ? Theme.control-height + 20px : 12px;
+        x: self.column == 0 ? 12px : self.column == 1 ? (root.width - self.width) / 2
+            : root.width - self.width - 12px;
+        y: root.stats-position < 3 ? self.top-margin : root.stats-position >= 6 ? root.height - self.height - 12px
+            : Math.max(self.top-margin, (root.height - self.height) / 2);
+        width: Math.min(stats-text.preferred-width + 24px, Math.max(24px, root.width - 12px - self.right-margin));
+        height: Math.min(stats-text.preferred-height + 14px, Math.max(0px, root.height - self.top-margin - 12px));
+        clip: true;
         border-radius: 12px;
         background: #0a0807b8;
         border-width: 1px;
@@ -656,8 +669,8 @@ export component StreamView inherits Rectangle {
     // Menu handle, top right: only when asked for in Settings (Back or
     // Escape open the menu otherwise). With the on-screen controller it
     // moves to the top centre, off the triggers.
-    if !root.picture-in-picture && root.show-menu-button && !root.menu-open: Rectangle {
-        x: root.pad-visible && !root.keyboard-open ? (parent.width - self.width) / 2 : parent.width - self.width - 12px;
+    if !root.picture-in-picture && root.show-menu-button && !root.menu-open: menu-button := Rectangle {
+        x: root.menu-button-left;
         y: 12px;
         width: Theme.control-height;
         height: Theme.control-height;
