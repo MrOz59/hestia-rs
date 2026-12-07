@@ -402,8 +402,8 @@ mod mode_tests {
         s.frame_pacing = hestia_core::FramePacing::Balanced;
         s.show_video_through_loss = true;
         s.show_stats_overlay = false;
-        s.stats_layout = StatsLayout::Vertical;
-        s.stats_position = StatsPosition::BottomCenter;
+        s.stats_layout = hestia_core::StatsLayout::Vertical;
+        s.stats_position = hestia_core::StatsPosition::BottomCenter;
         s.orientation = hestia_core::StreamOrientation::Portrait;
         s.launch_mode = LaunchMode::Gamescope;
         s.media_encryption = MediaEncryptionPolicy::Require;
