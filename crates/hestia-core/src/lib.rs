@@ -1038,25 +1038,39 @@ impl HestiaClient {
         Ok(sent)
     }
 
-    /// Renames host `id` on this device and makes `address` the one it is
-    /// reached at. An empty name, or the host's own, goes back to the name
-    /// the host reports (and follows it). The id, the pairing and the other
-    /// addresses stay; nothing changes on the host.
-    pub fn edit_host_details(&self, id: &str, name: &str, address: &str) -> Result<()> {
+    /// Renames host `id` locally and remembers an optional connection alongside
+    /// its existing addresses. A subsequent probe can select the new address.
+    /// An empty name follows the name the host reports.
+    pub fn edit_host_details(&self, id: &str, name: &str, address: &str, connection_name: &str) -> Result<()> {
         let name = name.trim();
         if name.chars().count() > MAX_HOST_NAME_CHARS {
             return Err(CoreError::Invalid(format!(
                 "the name can be up to {MAX_HOST_NAME_CHARS} characters"
             )));
         }
-        let (host_address, port) = address::parse(address)?;
+        let connection_name = connection_name.trim();
+        if connection_name.chars().count() > MAX_HOST_NAME_CHARS {
+            return Err(CoreError::Invalid(format!(
+                "the connection name can be up to {MAX_HOST_NAME_CHARS} characters"
+            )));
+        }
+        let connection = if address.trim().is_empty() {
+            if !connection_name.is_empty() {
+                return Err(CoreError::Invalid("enter an address for the connection name".into()));
+            }
+            None
+        } else {
+            let (host, port) = address::parse(address)?;
+            let mut connection = HostAddress::new(host, port);
+            connection.label = (!connection_name.is_empty()).then(|| connection_name.to_owned());
+            Some(connection)
+        };
         self.update_host(id, |host| {
             host.display_name = (!name.is_empty() && name != host.name).then(|| name.to_owned());
-            // The address in use so far stays one of the host's (records
-            // saved before `addresses` only have it in `address`).
-            host.sync_addresses();
-            host.set_active(HostAddress::new(host_address, port));
-            host.manual = true;
+            if let Some(connection) = connection {
+                host.remember_address(connection);
+                host.manual = true;
+            }
             Ok(())
         })
     }
@@ -1218,8 +1232,8 @@ impl HestiaClient {
             .find(|host| host.id == checked.id)
             .cloned()
             .ok_or_else(|| CoreError::UnknownHost(checked.id.clone()))?;
-        if updated.active_address() != checked.active_address() {
-            return Err(CoreError::Invalid("host address changed during the check".into()));
+        if updated.known_addresses() != checked.known_addresses() {
+            return Err(CoreError::Invalid("host connections changed during the check".into()));
         }
         if probe.answer.is_none() && probe.taken.is_empty() {
             return Ok(updated);
@@ -2010,17 +2024,17 @@ mod host_records {
         client.delete_profile("A", "COUCH TV").unwrap();
         assert_eq!(client.host("A").unwrap().profile, None);
 
-        client.edit_host_details("B", "  Desk ", "10.0.0.5:48000").unwrap();
+        client.edit_host_details("B", "  Desk ", "10.0.0.5:48000", "").unwrap();
         let b = client.host("B").unwrap();
         assert_eq!(b.display_name(), "Desk");
-        assert_eq!(b.active_address(), HostAddress::new("10.0.0.5", 48000));
-        assert!(b.knows("192.168.0.11"));
-        // Its own name again: it follows what the host reports.
-        client.edit_host_details("B", "cachy", "10.0.0.5:48000").unwrap();
+        assert_eq!(b.active_address(), HostAddress::new("192.168.0.11", DEFAULT_HTTP_PORT));
+        assert!(b.known_addresses().contains(&HostAddress::new("10.0.0.5", 48000)));
+        // Its own name again, with no connection edit.
+        client.edit_host_details("B", "cachy", "", "").unwrap();
         assert_eq!(client.host("B").unwrap().display_name, None);
-        assert!(client.edit_host_details("B", &"x".repeat(81), "10.0.0.5").is_err());
+        assert!(client.edit_host_details("B", &"x".repeat(81), "10.0.0.5", "").is_err());
         assert!(matches!(
-            client.edit_host_details("C", "", "10.0.0.6"),
+            client.edit_host_details("C", "", "10.0.0.6", ""),
             Err(CoreError::UnknownHost(_))
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2034,6 +2048,76 @@ mod host_records {
             addresses: vec![HostAddress::new(address, DEFAULT_HTTP_PORT)],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn adding_connections_keeps_one_paired_host_after_reopening() {
+        let dir = test_dir("paired-host-connections");
+        let core = HestiaClient::open(&dir).unwrap();
+        let mut paired = host("paired-host", "192.168.1.10");
+        let pinned_certificate = core.identity.cert_pem();
+        paired.server_cert_pem = Some(pinned_certificate.clone());
+        let host_id = paired.id.clone();
+        core.update_hosts(|hosts| hosts.push(paired)).unwrap();
+
+        core.edit_host_details(&host_id, "Haven", "haven.example.net:48089", "Public Wi-Fi")
+            .unwrap();
+        core.edit_host_details(&host_id, "Haven", "100.101.102.103", "Tailscale")
+            .unwrap();
+        core.edit_host_details(&host_id, "Haven", "HAVEN.example.net:47989", "")
+            .unwrap();
+        let before = core.host(&host_id).unwrap();
+        assert!(
+            core.edit_host_details(&host_id, "Changed", "https://", "Invalid")
+                .is_err()
+        );
+        assert_eq!(core.host(&host_id).unwrap(), before);
+        drop(core);
+
+        let core = HestiaClient::open(&dir).unwrap();
+        assert_eq!(core.hosts().len(), 1);
+        let saved = core.host(&host_id).unwrap();
+        assert_eq!(saved.server_cert_pem.as_deref(), Some(pinned_certificate.as_str()));
+        assert_eq!(
+            saved.active_address(),
+            HostAddress::new("192.168.1.10", DEFAULT_HTTP_PORT)
+        );
+        assert_eq!(saved.known_addresses().len(), 3);
+        assert!(
+            saved
+                .known_addresses()
+                .iter()
+                .any(|address| { address.is("100.101.102.103") && address.label.as_deref() == Some("Tailscale") })
+        );
+        let direct = saved
+            .known_addresses()
+            .into_iter()
+            .find(|address| address.is("haven.example.net"))
+            .unwrap();
+        assert_eq!(direct.http_port, 47989);
+        assert_eq!(direct.label.as_deref(), Some("Public Wi-Fi"));
+        let probe = Probe {
+            answer: Some((
+                direct.clone(),
+                core.nvhttp_at(&saved, &direct),
+                ServerInfo {
+                    unique_id: host_id.clone(),
+                    paired: true,
+                    ..Default::default()
+                },
+            )),
+            taken: vec![],
+            error: None,
+        };
+        let switched = core.save_probe(&saved, &probe).unwrap();
+        assert_eq!(switched.id, host_id);
+        assert!(switched.active_address().is(&direct.address));
+        assert_eq!(switched.known_addresses()[0].label, direct.label);
+        // The app library's client still authenticates the same paired host,
+        // even after the winning connection changes.
+        assert_eq!(core.nvhttp(&switched).server_cert(), core.nvhttp(&saved).server_cert());
+        assert!(core.nvhttp(&switched).is_pinned());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2074,11 +2158,11 @@ mod host_records {
             taken: vec![new_address.into()],
             error: Some("host did not answer".into()),
         };
-        client.edit_host_details("A", "Desk", new_address).unwrap();
+        client.edit_host_details("A", "Desk", new_address, "New LAN").unwrap();
         let edited = client.host("A").unwrap();
 
-        // The stale result would remove the user's new address and fall
-        // back to the old one if it were applied.
+        // A probe that started before the connection was edited cannot
+        // remove it from the newly saved list.
         assert!(matches!(client.save_probe(&old, &probe), Err(CoreError::Invalid(_))));
         assert_eq!(client.host("A").unwrap(), edited);
         assert_eq!(store.load_hosts().unwrap(), std::slice::from_ref(&edited));

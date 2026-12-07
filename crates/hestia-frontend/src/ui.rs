@@ -249,6 +249,8 @@ pub trait View {
     fn set_host_edit_visible(&self, on: bool);
     fn set_host_edit_name(&self, text: String);
     fn set_host_edit_address(&self, text: String);
+    fn set_host_edit_connection_name(&self, text: String);
+    fn set_host_edit_connections(&self, connections: Vec<String>);
     fn set_host_edit_error(&self, text: String);
     fn set_host_detail(&self, text: String);
     fn set_host_chips(&self, chips: Vec<String>);

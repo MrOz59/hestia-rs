@@ -23,6 +23,9 @@ pub struct HostAddress {
     /// IP address (IPv6 without brackets) or DNS name.
     pub address: String,
     pub http_port: u16,
+    /// User-supplied label for this connection, independent of the host name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// Where an address leads, best first: when several of a host's addresses
@@ -45,6 +48,7 @@ impl HostAddress {
         Self {
             address: address.into(),
             http_port,
+            label: None,
         }
     }
 
@@ -139,8 +143,10 @@ pub fn worth_keeping(ip: IpAddr) -> bool {
 
 /// Puts `address` first in `list` (the address in use), adding it or
 /// updating its port.
-pub fn promote(list: &mut Vec<HostAddress>, address: HostAddress) {
-    list.retain(|a| !a.is(&address.address));
+pub fn promote(list: &mut Vec<HostAddress>, mut address: HostAddress) {
+    if let Some(index) = list.iter().position(|saved| saved.is(&address.address)) {
+        address.label = address.label.or(list.remove(index).label);
+    }
     list.insert(0, address);
     list.truncate(MAX_ADDRESSES);
 }
@@ -149,9 +155,13 @@ pub fn promote(list: &mut Vec<HostAddress>, address: HostAddress) {
 /// entry it already has. Returns whether `list` changed.
 pub fn remember(list: &mut Vec<HostAddress>, address: HostAddress) -> bool {
     if let Some(known) = list.iter_mut().find(|a| a.is(&address.address)) {
-        let changed = known.http_port != address.http_port;
+        let label_changed = address.label.is_some() && known.label != address.label;
+        let port_changed = known.http_port != address.http_port;
+        if label_changed {
+            known.label = address.label;
+        }
         known.http_port = address.http_port;
-        return changed;
+        return label_changed || port_changed;
     }
     list.insert(list.len().min(1), address);
     list.truncate(MAX_ADDRESSES);
@@ -166,7 +176,11 @@ pub fn forget(list: &mut Vec<HostAddress>, address: &str) {
 /// Appends the addresses of `other` that `list` lacks, after its own.
 pub fn union(list: &mut Vec<HostAddress>, other: &[HostAddress]) {
     for a in other {
-        if !list.iter().any(|k| k.is(&a.address)) {
+        if let Some(known) = list.iter_mut().find(|known| known.is(&a.address)) {
+            if known.label.is_none() {
+                known.label.clone_from(&a.label);
+            }
+        } else {
             list.push(a.clone());
         }
     }
