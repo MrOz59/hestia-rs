@@ -394,6 +394,7 @@ mod mode_tests {
         s.show_stats_overlay = false;
         s.orientation = hestia_core::StreamOrientation::Portrait;
         s.launch_mode = LaunchMode::Gamescope;
+        s.media_encryption = MediaEncryptionPolicy::Require;
         let form = settings_form(&s, native);
         assert_eq!(
             form.resolution_options[form.resolution as usize],
@@ -405,11 +406,13 @@ mod mode_tests {
         let broken = SettingsForm {
             resolution: 99,
             fps: -1,
+            media_encryption: -1,
             ..form
         };
         let back = settings_from_form(&broken, &s);
         assert_eq!((back.width, back.height), (s.width, s.height));
         assert_eq!(back.fps, 30, "a negative index picks the first rate");
+        assert_eq!(back.media_encryption, MediaEncryptionPolicy::Require);
     }
 
     #[test]

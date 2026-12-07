@@ -133,6 +133,7 @@ mod tests {
             height: 720,
             onscreen_controller: true,
             hardware_decoding: false,
+            media_encryption: crate::MediaEncryptionPolicy::Require,
             ..StreamSettings::default()
         };
         let applied = profile.apply(&phone);
@@ -141,6 +142,7 @@ mod tests {
             (3840, 2160, 80_000)
         );
         assert_eq!(applied.video_range, VideoRange::Hdr10Plus);
+        assert_eq!(applied.media_encryption, phone.media_encryption);
         assert!(
             applied.onscreen_controller && !applied.hardware_decoding,
             "device side untouched"
