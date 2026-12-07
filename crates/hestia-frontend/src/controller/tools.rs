@@ -108,7 +108,28 @@ impl Controller {
             #[cfg(not(target_os = "android"))]
             let bitrate = settings.bitrate_kbps;
             let packet_size = hestia_core::stream::StreamConfig::WAN_PACKET_SIZE;
+            // A stream keeps Wi-Fi out of power save; test with the same radio.
+            let wifi = platform::hold_bandwidth_test_wifi();
             let result = core.test_media_route(&id, bitrate, packet_size);
+            let wifi_status = wifi.status.clone();
+            drop(wifi);
+            let result = result.map(|report| {
+                let now = std::time::SystemTime::now();
+                let mut text = format!("Hestia RS media bandwidth test — {}\n\n", hestia_core::report::utc(now));
+                if let Some(wifi) = &wifi_status {
+                    text.push_str(&format!("Wi-Fi during the test: {wifi}\n"));
+                }
+                text.push_str(&report.render());
+                let path = hestia_core::report::save_named(
+                    &platform::reports_dir(core.data_dir()),
+                    "media-bandwidth",
+                    now,
+                    &text,
+                )
+                .inspect_err(|error| log::warn!("could not save the media bandwidth report: {error}"))
+                .ok();
+                (text, path, report.summary())
+            });
             let controller = c.clone();
             c.ui(move |ui| {
                 ui.set_tools_busy(false);
@@ -116,10 +137,9 @@ impl Controller {
                     return;
                 }
                 match result {
-                    Ok(report) => {
+                    Ok((text, path, summary)) => {
                         ui.set_tools_message(String::new());
-                        let summary = report.summary();
-                        controller.show_text_report("Media bandwidth test".into(), summary.join("\n"), None, summary);
+                        controller.show_text_report("Media bandwidth test".into(), text, path, summary);
                     }
                     Err(e) => ui.set_tools_message(format!("Could not test the media path: {e}")),
                 }

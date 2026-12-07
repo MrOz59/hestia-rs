@@ -144,7 +144,7 @@ pub fn set_stream_mode(on: bool, orientation: hestia_core::StreamOrientation) {
     #[cfg(target_os = "android")]
     {
         let result = with_helper(|env, activity, helper| {
-            use jni::objects::{JString, JValue};
+            use jni::objects::JValue;
             let orientation = match orientation {
                 hestia_core::StreamOrientation::Landscape => 0,
                 hestia_core::StreamOrientation::Portrait => 1,
@@ -160,16 +160,7 @@ pub fn set_stream_mode(on: bool, orientation: hestia_core::StreamOrientation) {
                     JValue::Int(orientation),
                 ],
             )?;
-            let wifi = env
-                .call_static_method(
-                    helper,
-                    "setWifiLowLatency",
-                    "(Landroid/app/Activity;Z)Ljava/lang/String;",
-                    &[JValue::Object(activity), JValue::Bool(u8::from(on))],
-                )?
-                .l()?;
-            if !wifi.is_null() {
-                let wifi: String = env.get_string(&JString::from(wifi))?.into();
+            if let Some(wifi) = call_wifi_locks(env, activity, helper, "setWifiLowLatency", on)? {
                 log::info!("Wi-Fi for the stream: {wifi}");
             }
             Ok(())
@@ -180,6 +171,82 @@ pub fn set_stream_mode(on: bool, orientation: hestia_core::StreamOrientation) {
     }
     #[cfg(not(target_os = "android"))]
     let _ = (on, orientation);
+}
+
+/// The stream's Wi-Fi locks, held for a media bandwidth test so the test
+/// sees the radio a stream gets instead of one in power save. The test has
+/// its own locks and never releases a running stream's. Dropping this
+/// releases them.
+pub struct BandwidthTestWifi {
+    #[cfg(target_os = "android")]
+    _session: std::sync::MutexGuard<'static, ()>,
+    /// What Android did, for the report; `None` off Android.
+    pub status: Option<String>,
+}
+
+pub fn hold_bandwidth_test_wifi() -> BandwidthTestWifi {
+    // A second controller invocation must wait for the first to release its
+    // bandwidth-test locks. Streaming uses a separate pair of Android locks.
+    #[cfg(target_os = "android")]
+    static SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(target_os = "android")]
+    let session = SESSION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    BandwidthTestWifi {
+        #[cfg(target_os = "android")]
+        _session: session,
+        status: set_bandwidth_test_wifi(true),
+    }
+}
+
+impl Drop for BandwidthTestWifi {
+    fn drop(&mut self) {
+        if self.status.is_some() {
+            set_bandwidth_test_wifi(false);
+        }
+    }
+}
+
+fn set_bandwidth_test_wifi(on: bool) -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        let mut status = None;
+        if let Err(e) = with_helper(|env, activity, helper| {
+            status = call_wifi_locks(env, activity, helper, "setBandwidthTestWifiLowLatency", on)?;
+            Ok(())
+        }) {
+            log::warn!("could not change Wi-Fi locks for the bandwidth test: {e}");
+            return Some(format!("unavailable ({e})"));
+        }
+        status
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = on;
+        None
+    }
+}
+
+#[cfg(target_os = "android")]
+fn call_wifi_locks(
+    env: &mut jni::JNIEnv<'_>,
+    activity: &jni::objects::JObject<'_>,
+    helper: &jni::objects::JClass<'_>,
+    method: &str,
+    on: bool,
+) -> jni::errors::Result<Option<String>> {
+    use jni::objects::{JString, JValue};
+    let status = env
+        .call_static_method(
+            helper,
+            method,
+            "(Landroid/app/Activity;Z)Ljava/lang/String;",
+            &[JValue::Object(activity), JValue::Bool(u8::from(on))],
+        )?
+        .l()?;
+    if status.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(env.get_string(&JString::from(status))?.into()))
 }
 
 /// Android direct video on/off: the helper adds (or removes) the surface
