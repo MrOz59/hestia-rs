@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::io;
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use hestia_crypto::stream::{gcm_decrypt, gcm_encrypt};
 
@@ -31,6 +31,9 @@ pub struct Sample {
     received_packets: u32,
     send_span_us: u64,
     receive_span_us: u64,
+    /// p95 delay variation from the app's own read times, kept beside the
+    /// kernel figure so a report shows how much the app's scheduling added.
+    app_delay_variation_p95_ms: Option<f64>,
 }
 
 impl Sample {
@@ -53,14 +56,7 @@ impl Sample {
 
     fn assess(offered_kbps: u32, expected: u32, packet_size: u32, arrivals: &[(u32, u64)], path_baseline: i64) -> Self {
         let observed = arrivals.len() as u32;
-        let mut deltas: Vec<_> = arrivals.iter().map(|&(tx, rx)| rx as i64 - i64::from(tx)).collect();
-        deltas.sort_unstable();
-        let delay_variation_p95_ms = if deltas.is_empty() {
-            f64::INFINITY
-        } else {
-            let p95 = (deltas.len() * 95).div_ceil(100) - 1;
-            (deltas[p95] - path_baseline) as f64 / 1000.0
-        };
+        let delay_variation_p95_ms = delay_variation_p95_ms(arrivals, path_baseline);
         let span = |samples: &mut dyn Iterator<Item = u64>| {
             let first = samples.next()?;
             let (min, max) = samples.fold((first, first), |(min, max), value| (min.min(value), max.max(value)));
@@ -79,8 +75,39 @@ impl Sample {
             received_packets: observed,
             send_span_us: send_span,
             receive_span_us: receive_span,
+            app_delay_variation_p95_ms: None,
         }
     }
+}
+
+/// Where the probe's receive times come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiveClock {
+    /// The kernel's socket timestamp for each datagram.
+    Kernel,
+    /// The app's clock after each read returns.
+    App,
+}
+
+/// The p95 delay variation of `arrivals`, relative to `path_baseline`.
+fn delay_variation_p95_ms(arrivals: &[(u32, u64)], path_baseline: i64) -> f64 {
+    let mut deltas: Vec<_> = arrivals.iter().map(|&(tx, rx)| rx as i64 - i64::from(tx)).collect();
+    deltas.sort_unstable();
+    if deltas.is_empty() {
+        return f64::INFINITY;
+    }
+    let p95 = (deltas.len() * 95).div_ceil(100) - 1;
+    (deltas[p95] - path_baseline) as f64 / 1000.0
+}
+
+/// The quickest one-way offset across every stage.
+fn path_baseline(samples: &[Vec<(u32, u64)>]) -> i64 {
+    samples
+        .iter()
+        .flatten()
+        .map(|&(tx, rx)| rx as i64 - i64::from(tx))
+        .min()
+        .unwrap_or_default()
 }
 
 #[derive(Debug)]
@@ -90,6 +117,7 @@ pub struct ProbeReport {
     pub packet_size: u32,
     pub requested_kbps: u32,
     pub samples: [Sample; 3],
+    pub receive_clock: ReceiveClock,
 }
 
 impl ProbeReport {
@@ -150,7 +178,12 @@ impl ProbeReport {
         let mut text = self.summary().join("\n");
         let _ = writeln!(
             text,
-            "\n\n== Probe details\n{INTERVAL_MS} ms per step. Rates count UDP payload bytes.\nPassing limits: loss ≤ {MAX_LOSS_PERCENT}%, p95 delay variation ≤ {MAX_DELAY_VARIATION_MS} ms, and received bitrate ≥ {MIN_GOODPUT_PERCENT}% of the scheduled rate.\np95 delay variation is measured relative to the quickest packet in the probe.\nThe recommendation keeps 20% headroom below the highest consecutive passing step."
+            "\n\n== Probe details\n{INTERVAL_MS} ms per step. Rates count UDP payload bytes.\nPassing limits: loss ≤ {MAX_LOSS_PERCENT}%, p95 delay variation ≤ {MAX_DELAY_VARIATION_MS} ms, and received bitrate ≥ {MIN_GOODPUT_PERCENT}% of the scheduled rate.\np95 delay variation is measured relative to the quickest packet in the probe.\nThe recommendation keeps 20% headroom below the highest consecutive passing step.\n{}",
+            match self.receive_clock {
+                ReceiveClock::Kernel => "Receive times are kernel socket timestamps.",
+                ReceiveClock::App =>
+                    "Receive times are taken by the app after each read. Kernel timestamps were unavailable.",
+            }
         );
         for (i, sample) in self.samples.iter().enumerate() {
             let failures = sample.failed_checks().collect::<Vec<_>>();
@@ -168,6 +201,9 @@ impl ProbeReport {
                 sample.receive_span_us as f64 / 1000.0,
                 sample.delay_variation_p95_ms,
             );
+            if let Some(app) = sample.app_delay_variation_p95_ms {
+                let _ = writeln!(text, "  p95 delay variation by app read time {app:.3} ms");
+            }
             if !failures.is_empty() {
                 let _ = writeln!(text, "  Outside limits: {}", failures.join(", "));
             }
@@ -213,6 +249,11 @@ pub fn measure(
     let socket = crate::video::bind_udp(&peer)?;
     socket.connect(peer)?;
     socket.set_read_timeout(Some(Duration::from_millis(75)))?;
+    // Match the video socket, so a burst the stream would absorb isn't lost here.
+    if let Err(e) = crate::video::set_recv_buffer(&socket, crate::video::VIDEO_RECV_BUFFER) {
+        log::debug!("media probe: could not enlarge the receive buffer: {e}");
+    }
+    let kernel_clock = rx_stamp::enable(&socket);
     let mut iv = [0u8; 12];
     iv[11] = b'C';
     let (body, tag) = gcm_encrypt(&key, &iv, START_MARKER);
@@ -226,16 +267,18 @@ pub fn measure(
     let total: u32 = packets.iter().sum();
     let mut seen = vec![false; total as usize];
     let mut received = 0;
-    let mut samples: [Vec<(u32, u64)>; 3] = std::array::from_fn(|_| Vec::new());
+    // (sent, app read time, kernel receive time) per authenticated packet.
+    let mut samples: [Vec<(u32, u64, Option<u64>)>; 3] = std::array::from_fn(|_| Vec::new());
     let mut first_reply = None;
     let mut answer: Option<Vec<u8>> = None;
     let mut buffer = vec![0u8; packet_size as usize + 1];
     let started = Instant::now();
+    let started_wall = SystemTime::now();
     socket.send(&start)?;
     iv[11] = b'H';
     while started.elapsed() < Duration::from_secs(3) && received < total {
-        let size = match socket.recv(&mut buffer) {
-            Ok(size) => size,
+        let (size, kernel_at) = match rx_stamp::recv(&socket, &mut buffer, kernel_clock) {
+            Ok(received) => received,
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
                 if received == 0 && started.elapsed() < Duration::from_millis(1500) {
                     socket.send(answer.as_deref().unwrap_or(&start))?;
@@ -277,7 +320,8 @@ pub fn measure(
         } else {
             2
         };
-        samples[stage].push((sent_at, received_at));
+        let kernel_at = kernel_at.and_then(|at| kernel_receive_time(at, started_wall, received_at));
+        samples[stage].push((sent_at, received_at, kernel_at));
     }
     if received == 0 {
         let detail = if first_reply.is_some() {
@@ -287,23 +331,160 @@ pub fn measure(
         };
         return Err(io::Error::new(io::ErrorKind::TimedOut, detail));
     }
-    let path_baseline = samples
-        .iter()
-        .flatten()
-        .map(|&(tx, rx)| rx as i64 - i64::from(tx))
-        .min()
-        .unwrap_or_default();
-    Ok(ProbeReport {
-        ipv6: peer.is_ipv6(),
+    Ok(report(
+        peer.is_ipv6(),
+        first_reply,
+        packet_size,
+        bitrate_kbps,
+        rates,
+        packets,
+        &samples,
+    ))
+}
+
+/// A kernel receive time on the same axis as the app's read times.
+///
+/// Kernel stamps use the wall clock, so count them from the moment the probe
+/// started; both clocks then share an origin to within a few µs. The kernel
+/// receives a datagram before the app reads it, so a stamp later than the
+/// read means the wall clock stepped. Treat that stamp as missing, which
+/// sends the whole run back to the app's read times.
+fn kernel_receive_time(at: SystemTime, started_wall: SystemTime, read_at_us: u64) -> Option<u64> {
+    const CLOCK_ORIGIN_SLACK_US: u64 = 1_000;
+    let at_us = u64::try_from(at.duration_since(started_wall).ok()?.as_micros()).ok()?;
+    (at_us <= read_at_us + CLOCK_ORIGIN_SLACK_US).then_some(at_us)
+}
+
+/// Judge the steps on kernel receive times when every packet has one, and
+/// keep the app's read times beside them for comparison.
+fn report(
+    ipv6: bool,
+    first_reply: Option<u64>,
+    packet_size: u32,
+    requested_kbps: u32,
+    rates: [u32; 3],
+    packets: [u32; 3],
+    samples: &[Vec<(u32, u64, Option<u64>)>; 3],
+) -> ProbeReport {
+    let app: [Vec<(u32, u64)>; 3] = std::array::from_fn(|i| samples[i].iter().map(|&(tx, rx, _)| (tx, rx)).collect());
+    let kernel: Option<[Vec<(u32, u64)>; 3]> =
+        samples
+            .iter()
+            .flatten()
+            .all(|&(_, _, kernel)| kernel.is_some())
+            .then(|| {
+                std::array::from_fn(|i| {
+                    samples[i]
+                        .iter()
+                        .map(|&(tx, _, rx)| (tx, rx.unwrap_or_default()))
+                        .collect()
+                })
+            });
+    let app_baseline = path_baseline(&app);
+    let (arrivals, receive_clock) = match &kernel {
+        Some(kernel) => (kernel, ReceiveClock::Kernel),
+        None => (&app, ReceiveClock::App),
+    };
+    let baseline = path_baseline(arrivals);
+    ProbeReport {
+        ipv6,
         first_reply_ms: first_reply.unwrap_or_default() as f64 / 1000.0,
         packet_size,
-        requested_kbps: bitrate_kbps,
-        samples: std::array::from_fn(|i| Sample::assess(rates[i], packets[i], packet_size, &samples[i], path_baseline)),
-    })
+        requested_kbps,
+        samples: std::array::from_fn(|i| Sample {
+            app_delay_variation_p95_ms: (receive_clock == ReceiveClock::Kernel)
+                .then(|| delay_variation_p95_ms(&app[i], app_baseline)),
+            ..Sample::assess(rates[i], packets[i], packet_size, &arrivals[i], baseline)
+        }),
+        receive_clock,
+    }
+}
+
+/// Kernel receive timestamps keep the app's scheduling (a cold CPU, a
+/// descheduled thread) out of the delay figure, leaving the network path.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod rx_stamp {
+    use std::io;
+    use std::net::UdpSocket;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, SystemTime};
+
+    /// Ask for a timestamp on every datagram. Returns whether the kernel agreed.
+    pub fn enable(socket: &UdpSocket) -> bool {
+        let on: libc::c_int = 1;
+        // SAFETY: setsockopt on a socket we own with a correctly sized int.
+        unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_TIMESTAMPNS,
+                (&raw const on).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            ) == 0
+        }
+    }
+
+    /// Read one datagram with its kernel receive time, when one was attached.
+    pub fn recv(socket: &UdpSocket, buffer: &mut [u8], stamped: bool) -> io::Result<(usize, Option<SystemTime>)> {
+        if !stamped {
+            return socket.recv(buffer).map(|size| (size, None));
+        }
+        let mut iov = libc::iovec {
+            iov_base: buffer.as_mut_ptr().cast(),
+            iov_len: buffer.len(),
+        };
+        // u64 keeps the control buffer aligned for cmsghdr.
+        let mut control = [0u64; 8];
+        // SAFETY: msghdr is plain data; a zeroed one is a valid empty header.
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = &raw mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = size_of_val(&control) as _;
+        // SAFETY: msg points at iov and control, which outlive the call.
+        let size = unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut msg, 0) };
+        if size < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut stamp = None;
+        // SAFETY: walk the control messages the kernel just wrote, within
+        // msg_controllen, using the libc helpers.
+        unsafe {
+            let mut cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
+            while !cmsg.is_null() {
+                if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_TIMESTAMPNS {
+                    let at: libc::timespec = std::ptr::read_unaligned(libc::CMSG_DATA(cmsg).cast());
+                    stamp = u64::try_from(at.tv_sec)
+                        .ok()
+                        .zip(u32::try_from(at.tv_nsec).ok())
+                        .map(|(secs, nanos)| SystemTime::UNIX_EPOCH + Duration::new(secs, nanos));
+                }
+                cmsg = libc::CMSG_NXTHDR(&raw const msg, cmsg);
+            }
+        }
+        Ok((size as usize, stamp))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+mod rx_stamp {
+    use std::io;
+    use std::net::UdpSocket;
+    use std::time::SystemTime;
+
+    pub fn enable(_socket: &UdpSocket) -> bool {
+        false
+    }
+
+    pub fn recv(socket: &UdpSocket, buffer: &mut [u8], _stamped: bool) -> io::Result<(usize, Option<SystemTime>)> {
+        socket.recv(buffer).map(|size| (size, None))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::UdpSocket;
+
     use super::*;
 
     #[test]
@@ -318,6 +499,7 @@ mod tests {
             received_packets: 585,
             send_span_us: 399_000,
             receive_span_us: 403_000,
+            app_delay_variation_p95_ms: None,
         };
         let overloaded = Sample {
             offered_kbps: 18_000,
@@ -330,6 +512,7 @@ mod tests {
             packet_size: 1024,
             requested_kbps: 12_000,
             samples: [good, overloaded, good],
+            receive_clock: ReceiveClock::Kernel,
         };
         assert_eq!(report.suggested_kbps(), Some(9600));
     }
@@ -352,8 +535,10 @@ mod tests {
                     received_packets: offered_kbps * 400 / 8192,
                     send_span_us: 399_000,
                     receive_span_us: 399_500,
+                    app_delay_variation_p95_ms: None,
                 },
             ),
+            receive_clock: ReceiveClock::App,
         };
         assert_eq!(report.suggested_kbps(), None);
         let summary = report.summary();
@@ -398,6 +583,7 @@ mod tests {
             packet_size,
             requested_kbps: 1_000,
             samples,
+            receive_clock: ReceiveClock::Kernel,
         };
         assert_eq!(report.suggested_kbps(), Some(800));
     }
@@ -414,6 +600,7 @@ mod tests {
             received_packets: 4882,
             send_span_us: 399_000,
             receive_span_us: 399_000,
+            app_delay_variation_p95_ms: None,
         };
         let report = ProbeReport {
             ipv6: false,
@@ -421,6 +608,7 @@ mod tests {
             packet_size: 1024,
             requested_kbps: 150_000,
             samples: [good; 3],
+            receive_clock: ReceiveClock::Kernel,
         };
         let summary = report.summary();
         assert_eq!(summary[1], "Requested bitrate 150.0 Mbps · test ceiling 100.0 Mbps");
@@ -428,6 +616,173 @@ mod tests {
             summary.last().unwrap(),
             "Suggested starting bitrate at least 80.0 Mbps. The test stops at 100.0 Mbps."
         );
+    }
+
+    /// One stage of evenly paced packets. `app_lag_us` adds a read delay that
+    /// shrinks to zero over the stage, as a cold receive thread catches up.
+    fn paced_stage(start_us: u32, count: u32, app_lag_us: u64, kernel: bool) -> Vec<(u32, u64, Option<u64>)> {
+        (0..count)
+            .map(|i| {
+                let tx = start_us + i * 400_000 / count;
+                let rx = u64::from(tx) + 3_000;
+                let lag = app_lag_us * u64::from(count - i) / u64::from(count);
+                (tx, rx + 20 + lag, kernel.then_some(rx))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn kernel_receive_times_keep_app_scheduling_out_of_the_verdict() {
+        let packets = [976, 1464, 1953];
+        let samples = [
+            paced_stage(0, packets[0], 45_000, true),
+            paced_stage(400_000, packets[1], 0, true),
+            paced_stage(800_000, packets[2], 0, true),
+        ];
+        let report = report(
+            false,
+            Some(5_000),
+            1024,
+            40_000,
+            [20_000, 30_000, 40_000],
+            packets,
+            &samples,
+        );
+        assert_eq!(report.receive_clock, ReceiveClock::Kernel);
+        assert!(report.samples.iter().all(Sample::within_limits));
+        assert_eq!(report.suggested_kbps(), Some(32_000));
+        let app = report.samples[0].app_delay_variation_p95_ms.unwrap();
+        assert!(app > 40.0, "app-time p95 {app}");
+        let details = report.render();
+        assert!(details.contains("Receive times are kernel socket timestamps."));
+        assert!(details.contains("p95 delay variation by app read time"));
+    }
+
+    #[test]
+    fn a_packet_without_a_kernel_time_falls_back_to_app_times() {
+        let packets = [976, 1464, 1953];
+        let mut samples = [
+            paced_stage(0, packets[0], 45_000, true),
+            paced_stage(400_000, packets[1], 0, true),
+            paced_stage(800_000, packets[2], 0, true),
+        ];
+        samples[1][7].2 = None;
+        let report = report(false, None, 1024, 40_000, [20_000, 30_000, 40_000], packets, &samples);
+        assert_eq!(report.receive_clock, ReceiveClock::App);
+        assert!(!report.samples[0].within_limits());
+        assert!(
+            report
+                .samples
+                .iter()
+                .all(|sample| sample.app_delay_variation_p95_ms.is_none())
+        );
+        assert!(report.render().contains("Kernel timestamps were unavailable."));
+    }
+
+    #[test]
+    fn kernel_times_after_the_read_or_before_the_start_are_discarded() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let at = |us| start + Duration::from_micros(us);
+        assert_eq!(kernel_receive_time(at(5_000), start, 5_200), Some(5_000));
+        // Within the slack between the two clock reads at the start.
+        assert_eq!(kernel_receive_time(at(5_900), start, 5_200), Some(5_900));
+        // The wall clock stepped forward.
+        assert_eq!(kernel_receive_time(at(60_000), start, 5_200), None);
+        // The wall clock stepped back past the start.
+        assert_eq!(
+            kernel_receive_time(start - Duration::from_millis(1), start, 5_200),
+            None
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn loopback_datagrams_carry_kernel_receive_times() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert!(rx_stamp::enable(&receiver));
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let before = SystemTime::now();
+        sender.send_to(b"probe", receiver.local_addr().unwrap()).unwrap();
+        let mut buffer = [0u8; 16];
+        let (size, stamp) = rx_stamp::recv(&receiver, &mut buffer, true).unwrap();
+        assert_eq!(&buffer[..size], b"probe");
+        let stamp = stamp.expect("kernel timestamp");
+        let after = SystemTime::now();
+        assert!(stamp + Duration::from_millis(5) >= before && stamp <= after + Duration::from_millis(5));
+    }
+
+    /// A host that answers the start marker, checks the answer, then paces
+    /// the three stages like Hermes does, stamping each packet's send time.
+    fn fake_host(key: [u8; 16], packets: [u32; 3], packet_size: usize) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let host = UdpSocket::bind("127.0.0.1:0").unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let addr = host.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            let mut buffer = [0u8; 64];
+            let iv = |byte| {
+                let mut iv = [0u8; 12];
+                iv[11] = byte;
+                iv
+            };
+            let token = *b"8bytetok";
+            let (body, tag) = gcm_encrypt(&key, &iv(b'S'), &token);
+            let challenge = [&tag[..], &body[..]].concat();
+            // Like Hermes: answer each start retry until the answer arrives.
+            let client = loop {
+                let (size, client) = host.recv_from(&mut buffer).unwrap();
+                let (sealed, tag) = (&buffer[TAG_SIZE..size], &buffer[..TAG_SIZE]);
+                if gcm_decrypt(&key, &iv(b'A'), sealed, tag).as_deref() == Some(&token[..]) {
+                    break client;
+                }
+                assert_eq!(
+                    gcm_decrypt(&key, &iv(b'C'), sealed, tag).as_deref(),
+                    Some(&START_MARKER[..])
+                );
+                host.send_to(&challenge, client).unwrap();
+            };
+            let began = Instant::now();
+            let mut seq = 0u32;
+            for count in packets {
+                let stage = Instant::now();
+                for i in 0..count {
+                    let due = stage + Duration::from_millis(INTERVAL_MS) * i / count;
+                    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                    let mut payload = vec![0u8; packet_size - 20];
+                    payload[..4].copy_from_slice(&(began.elapsed().as_micros() as u32).to_be_bytes());
+                    let mut packet_iv = iv(b'H');
+                    packet_iv[..4].copy_from_slice(&seq.to_be_bytes());
+                    let (body, tag) = gcm_encrypt(&key, &packet_iv, &payload);
+                    host.send_to(&[&seq.to_be_bytes()[..], &tag[..], &body[..]].concat(), client)
+                        .unwrap();
+                    seq += 1;
+                }
+            }
+        });
+        (addr, thread)
+    }
+
+    #[test]
+    fn measure_reads_a_paced_train_over_loopback() {
+        let key = [7u8; 16];
+        let (bitrate, packet_size) = (MIN_RATE_KBPS, 1024);
+        let packets = RATES.map(|percent| {
+            (u64::from(bitrate) * u64::from(percent) * INTERVAL_MS / (100 * 8 * u64::from(packet_size))) as u32
+        });
+        let (host, thread) = fake_host(key, packets, packet_size as usize);
+        let report = measure(host, key, packets, INTERVAL_MS, bitrate, packet_size).unwrap();
+        thread.join().unwrap();
+        let received: u32 = report.samples.iter().map(|sample| sample.received_packets).sum();
+        assert_eq!(received, packets.iter().sum::<u32>());
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert_eq!(report.receive_clock, ReceiveClock::Kernel);
+            assert!(
+                report
+                    .samples
+                    .iter()
+                    .all(|sample| sample.app_delay_variation_p95_ms.is_some())
+            );
+        }
     }
 
     #[test]
