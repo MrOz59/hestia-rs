@@ -237,23 +237,55 @@ public final class HestiaHelper {
 
     private static KeyboardView sKeyboardView;
 
-    private static WifiManager.WifiLock sHighPerfWifiLock;
-    private static WifiManager.WifiLock sLowLatencyWifiLock;
+    /** A high-performance and a low-latency Wi-Fi lock taken and released together. */
+    private static final class WifiLocks {
+        private final String tag;
+        private WifiManager.WifiLock highPerf;
+        private WifiManager.WifiLock lowLatency;
 
-    private static boolean releaseWifiLocks() {
-        boolean low = sLowLatencyWifiLock != null && sLowLatencyWifiLock.isHeld();
-        boolean high = sHighPerfWifiLock != null && sHighPerfWifiLock.isHeld();
-        try {
-            if (low) {
-                sLowLatencyWifiLock.release();
-            }
-        } finally {
-            if (high) {
-                sHighPerfWifiLock.release();
-            }
+        WifiLocks(String tag) {
+            this.tag = tag;
         }
-        return low || high;
+
+        boolean release() {
+            boolean low = lowLatency != null && lowLatency.isHeld();
+            boolean high = highPerf != null && highPerf.isHeld();
+            try {
+                if (low) {
+                    lowLatency.release();
+                }
+            } finally {
+                if (high) {
+                    highPerf.release();
+                }
+            }
+            return low || high;
+        }
+
+        @SuppressWarnings("deprecation")
+        String acquire(WifiManager wifi) {
+            if (highPerf == null) {
+                highPerf = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, tag + " high performance");
+                highPerf.setReferenceCounted(false);
+            }
+            highPerf.acquire();
+            if (Build.VERSION.SDK_INT >= 29) {
+                if (lowLatency == null) {
+                    lowLatency = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, tag + " low latency");
+                    lowLatency.setReferenceCounted(false);
+                }
+                lowLatency.acquire();
+                if (lowLatency.isHeld()) {
+                    return "low-latency lock held";
+                }
+            }
+            return highPerf.isHeld() ? "high-performance lock held" : "lock not held";
+        }
     }
+
+    private static final WifiLocks sStreamWifiLocks = new WifiLocks("Hestia");
+    // Separate locks, so ending a bandwidth test never drops a stream's lock.
+    private static final WifiLocks sBandwidthTestWifiLocks = new WifiLocks("Hestia bandwidth test");
 
     private static String wifiLockSkipReason(Context context, WifiManager wifi) {
         if (wifi == null) {
@@ -279,6 +311,25 @@ public final class HestiaHelper {
                 : "skipped (stream network reports no Wi-Fi transport)";
     }
 
+    private static String setWifiLocks(final WifiLocks locks, final Activity activity, final boolean on) {
+        try {
+            if (!on) {
+                return locks.release() ? "released" : "not held";
+            }
+            Context context = activity.getApplicationContext();
+            WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+            String skipReason = wifiLockSkipReason(context, wifi);
+            if (skipReason != null) {
+                locks.release();
+                return skipReason;
+            }
+            return locks.acquire(wifi);
+        } catch (RuntimeException e) {
+            // Some devices refuse the lock even with WAKE_LOCK granted.
+            return "lock refused: " + e;
+        }
+    }
+
     /**
      * Keeps the stream's Wi-Fi connection out of power save, as Moonlight does.
      * In power save the radio naps between beacons: packets wait at the
@@ -287,41 +338,17 @@ public final class HestiaHelper {
      * foreground with the screen on, which a stream is. Returns what it
      * did, for the log.
      */
-    @SuppressWarnings("deprecation")
     public static synchronized String setWifiLowLatency(final Activity activity, final boolean on) {
-        try {
-            if (!on) {
-                return releaseWifiLocks() ? "released" : "not held";
-            }
-            Context context = activity.getApplicationContext();
-            WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
-            String skipReason = wifiLockSkipReason(context, wifi);
-            if (skipReason != null) {
-                releaseWifiLocks();
-                return skipReason;
-            }
-            if (sHighPerfWifiLock == null) {
-                sHighPerfWifiLock = wifi.createWifiLock(
-                        WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Hestia high performance");
-                sHighPerfWifiLock.setReferenceCounted(false);
-            }
-            sHighPerfWifiLock.acquire();
-            if (Build.VERSION.SDK_INT >= 29) {
-                if (sLowLatencyWifiLock == null) {
-                    sLowLatencyWifiLock = wifi.createWifiLock(
-                            WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Hestia low latency");
-                    sLowLatencyWifiLock.setReferenceCounted(false);
-                }
-                sLowLatencyWifiLock.acquire();
-                if (sLowLatencyWifiLock.isHeld()) {
-                    return "low-latency lock held";
-                }
-            }
-            return sHighPerfWifiLock.isHeld() ? "high-performance lock held" : "lock not held";
-        } catch (RuntimeException e) {
-            // Some devices refuse the lock even with WAKE_LOCK granted.
-            return "lock refused: " + e;
-        }
+        return setWifiLocks(sStreamWifiLocks, activity, on);
+    }
+
+    /**
+     * Holds the same Wi-Fi locks as a stream for the media bandwidth test,
+     * so the test measures the radio the stream will use rather than one
+     * napping between beacons. Returns what it did, for the report.
+     */
+    public static synchronized String setBandwidthTestWifiLowLatency(final Activity activity, final boolean on) {
+        return setWifiLocks(sBandwidthTestWifiLocks, activity, on);
     }
 
     /**

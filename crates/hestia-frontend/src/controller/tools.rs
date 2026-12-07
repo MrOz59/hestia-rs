@@ -108,13 +108,17 @@ impl Controller {
             #[cfg(not(target_os = "android"))]
             let bitrate = settings.bitrate_kbps;
             let packet_size = hestia_core::stream::StreamConfig::WAN_PACKET_SIZE;
-            let result = core.test_media_route(&id, bitrate, packet_size).map(|report| {
+            // A stream keeps Wi-Fi out of power save; test with the same radio.
+            let wifi = platform::hold_bandwidth_test_wifi();
+            let result = core.test_media_route(&id, bitrate, packet_size);
+            let wifi = wifi.status.clone();
+            let result = result.map(|report| {
                 let now = std::time::SystemTime::now();
-                let text = format!(
-                    "Hestia RS media bandwidth test — {}\n\n{}",
-                    hestia_core::report::utc(now),
-                    report.render(),
-                );
+                let mut text = format!("Hestia RS media bandwidth test — {}\n\n", hestia_core::report::utc(now));
+                if let Some(wifi) = &wifi {
+                    text.push_str(&format!("Wi-Fi during the test: {wifi}\n"));
+                }
+                text.push_str(&report.render());
                 let path = hestia_core::report::save_named(
                     &platform::reports_dir(core.data_dir()),
                     "media-bandwidth",
