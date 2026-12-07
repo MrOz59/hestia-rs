@@ -1,5 +1,6 @@
 //! User-facing stream settings, persisted next to the host list.
 
+use hestia_stream::MediaEncryptionPolicy;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -236,6 +237,8 @@ pub struct StreamSettings {
     pub hdr_game_mapping: bool,
     pub audio: AudioLayout,
     pub play_audio_on_host: bool,
+    /// Device policy that holds across hosts and quality profiles.
+    pub media_encryption: MediaEncryptionPolicy,
     /// Apollo/Hermes: stream from a virtual display matching this client.
     pub virtual_display: bool,
     /// Desktop scale in percent (Hermes `scale_factor` feature).
@@ -304,6 +307,7 @@ impl Default for StreamSettings {
             hdr_game_mapping: true,
             audio: AudioLayout::Stereo,
             play_audio_on_host: false,
+            media_encryption: MediaEncryptionPolicy::default(),
             virtual_display: true,
             scale_factor: 100,
             launch_mode: LaunchMode::Normal,
@@ -463,6 +467,26 @@ mod tests {
         assert_eq!(settings.bitrate_for_network(false), 20_000);
         settings.bitrate_kbps = 1_000;
         assert_eq!(settings.bitrate_for_network(true), 1_000);
+    }
+
+    #[test]
+    fn media_encryption_defaults_to_automatic_and_round_trips() {
+        for (settings, expected) in [
+            ("{}", MediaEncryptionPolicy::Automatic),
+            (
+                r#"{"media_encryption":"host_requirements"}"#,
+                MediaEncryptionPolicy::HostRequirements,
+            ),
+            (r#"{"media_encryption":"require"}"#, MediaEncryptionPolicy::Require),
+        ] {
+            let loaded: StreamSettings = serde_json::from_str(settings).unwrap();
+            assert_eq!(loaded.media_encryption, expected);
+            let saved = serde_json::to_string(&loaded).unwrap();
+            assert_eq!(
+                serde_json::from_str::<StreamSettings>(&saved).unwrap().media_encryption,
+                expected
+            );
+        }
     }
 
     #[test]

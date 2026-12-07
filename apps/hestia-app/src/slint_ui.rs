@@ -496,6 +496,7 @@ impl View for SlintView<'_> {
         w.set_cfg_hdr_game_mapping(form.hdr_game_mapping);
         w.set_cfg_virtual_display(form.virtual_display);
         w.set_cfg_host_audio(form.host_audio);
+        w.set_cfg_media_encryption(form.media_encryption);
         w.set_cfg_gamescope(form.gamescope);
         w.set_cfg_optimize(form.optimize);
         w.set_cfg_clipboard(form.clipboard);
@@ -530,6 +531,7 @@ impl View for SlintView<'_> {
             hdr_game_mapping: w.get_cfg_hdr_game_mapping(),
             virtual_display: w.get_cfg_virtual_display(),
             host_audio: w.get_cfg_host_audio(),
+            media_encryption: w.get_cfg_media_encryption(),
             gamescope: w.get_cfg_gamescope(),
             optimize: w.get_cfg_optimize(),
             clipboard: w.get_cfg_clipboard(),

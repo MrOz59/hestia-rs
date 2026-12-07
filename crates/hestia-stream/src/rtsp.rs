@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use hestia_crypto::stream::{gcm_decrypt, gcm_encrypt};
 use log::{debug, info, warn};
 
+use crate::MediaEncryptionPolicy;
 use crate::sdp::{self, AnnounceParams, HostSdp};
 use crate::sink::{AudioFormat, VideoFormat};
 
@@ -31,6 +32,8 @@ pub enum RtspError {
     Crypto,
     NoCommonVideoFormat,
     VideoDecoder(String),
+    MediaEncryptionUnavailable,
+    HostMediaEncryptionIncompatible,
     Io(String),
     Status { request: &'static str, code: u16 },
 }
@@ -42,6 +45,12 @@ impl fmt::Display for RtspError {
             Self::Crypto => f.write_str("RTSP decryption failed"),
             Self::NoCommonVideoFormat => f.write_str("no video format supported by both the host and the decoder"),
             Self::VideoDecoder(e) => write!(f, "none of the common video formats could initialize: {e}"),
+            Self::MediaEncryptionUnavailable => {
+                f.write_str("the host must support encryption for both video and audio")
+            }
+            Self::HostMediaEncryptionIncompatible => {
+                f.write_str("the host requires a media encryption mode that it did not offer")
+            }
             Self::Io(e) => write!(f, "RTSP connection failed: {e}"),
             Self::Status { request, code } => write!(f, "RTSP {request} failed with status {code}"),
         }
@@ -301,6 +310,7 @@ pub struct HandshakeConfig {
     pub packet_size: u32,
     pub formats: Vec<VideoFormat>,
     pub hdr10plus_codecs: Vec<crate::sink::VideoCodec>,
+    pub media_encryption: MediaEncryptionPolicy,
     pub hevc_dolby_vision: bool,
     pub hdr_game_peak_nits: Option<u16>,
     pub audio_channels: u8,
@@ -512,6 +522,43 @@ fn select_video(
     Err(last_error)
 }
 
+fn accelerated_video_encryption() -> bool {
+    // RustCrypto's bundled AES and GHASH versions enable hardware detection by
+    // default on x86. The current ARM builds use the portable backend.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return std::arch::is_x86_feature_detected!("aes") && std::arch::is_x86_feature_detected!("pclmulqdq");
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    false
+}
+
+fn negotiate_encryption(
+    host: &HostSdp,
+    policy: MediaEncryptionPolicy,
+    accelerated_video: bool,
+) -> Result<u32, RtspError> {
+    use MediaEncryptionPolicy::{Automatic, HostRequirements, Prefer, Require};
+
+    const MEDIA: u32 = sdp::SS_ENC_VIDEO | sdp::SS_ENC_AUDIO;
+    let supported = host.encryption_supported();
+    let required = host.encryption_requested() & MEDIA;
+    // Older Sunshine-family hosts may require audio through the legacy
+    // feature flag without including it in the supported mask.
+    let offered = supported | (required & sdp::SS_ENC_AUDIO);
+    if required & !offered != 0 {
+        return Err(RtspError::HostMediaEncryptionIncompatible);
+    }
+    let optional = match policy {
+        HostRequirements => 0,
+        Automatic if !accelerated_video => sdp::SS_ENC_AUDIO,
+        Automatic | Prefer | Require => MEDIA,
+    };
+    let media = offered & (required | optional);
+    if policy == Require && media != MEDIA {
+        return Err(RtspError::MediaEncryptionUnavailable);
+    }
+    Ok((supported & sdp::SS_ENC_CONTROL_V2) | media)
+}
+
 /// Runs the full handshake.
 pub fn handshake(cfg: &HandshakeConfig) -> Result<Negotiated, RtspError> {
     handshake_with_decoder(cfg, |_, _| Ok(()))
@@ -561,26 +608,12 @@ pub(crate) fn handshake_with_decoder(
         None,
     )?;
     let host_sdp = HostSdp::new(String::from_utf8_lossy(&describe.body).into_owned());
+    let encryption = negotiate_encryption(&host_sdp, cfg.media_encryption, accelerated_video_encryption())?;
     let (video_format, hdr10plus, hevc_dolby_vision) = select_video(cfg, &host_sdp, prepare)?;
     let (normal_audio, high_audio) = host_sdp.opus_configs(cfg.audio_channels);
     let high_quality_audio = cfg.bitrate_kbps >= 15_000 && cfg.audio_channels > 2 && high_audio.is_some();
     let audio_format = if high_quality_audio { high_audio } else { normal_audio }
         .ok_or(RtspError::Malformed("host offered no usable audio layout"))?;
-
-    // Encryption: control V2 whenever supported; video/audio only when the
-    // host insists (we don't opt in on our own on a LAN).
-    let supported = host_sdp.encryption_supported();
-    let requested = host_sdp.encryption_requested();
-    let mut encryption = 0;
-    if supported & sdp::SS_ENC_CONTROL_V2 != 0 {
-        encryption |= sdp::SS_ENC_CONTROL_V2;
-    }
-    if requested & sdp::SS_ENC_VIDEO != 0 && supported & sdp::SS_ENC_VIDEO != 0 {
-        encryption |= sdp::SS_ENC_VIDEO;
-    }
-    if requested & sdp::SS_ENC_AUDIO != 0 {
-        encryption |= sdp::SS_ENC_AUDIO;
-    }
 
     let setup = |client: &mut RtspClient, stream: &str| {
         client.transact(
@@ -735,6 +768,7 @@ mod tests {
             packet_size: 1024,
             formats: vec![AV1_HDR, HEVC_HDR, SDR],
             hdr10plus_codecs: vec![AV1_HDR.codec, HEVC_HDR.codec],
+            media_encryption: MediaEncryptionPolicy::Automatic,
             hevc_dolby_vision: false,
             hdr_game_peak_nits: None,
             audio_channels: 2,
@@ -811,6 +845,62 @@ mod tests {
         let u = SessionUrl::parse("rtsp://[::]:48010", "fd00::20").unwrap();
         assert_eq!((u.host.as_str(), u.port), ("fd00::20", 48010));
         assert!(SessionUrl::parse("http://x", "x").is_err());
+    }
+
+    fn encryption_offer(supported: u32, required: u32) -> HostSdp {
+        HostSdp::new(format!(
+            "a=x-ss-general.encryptionSupported:{supported}\na=x-ss-general.encryptionRequested:{required}\n",
+        ))
+    }
+
+    #[test]
+    fn strict_policy_rejects_an_incompatible_host_before_decoder_preflight() {
+        let host = crate::mock_host::MockHost::stall_video([0; 16], Vec::new(), 1024);
+        let mut cfg = fallback_offer();
+        cfg.session_url = SessionUrl::parse(&format!("rtsp://{}", host.rtsp_addr), "localhost").unwrap();
+        cfg.media_encryption = MediaEncryptionPolicy::Require;
+        let result = handshake_with_decoder(&cfg, |_, _| {
+            panic!("decoder preflight ran before the encryption policy check");
+        });
+        assert!(matches!(result, Err(RtspError::MediaEncryptionUnavailable)));
+    }
+
+    #[test]
+    fn optional_media_encryption_respects_the_device_policy() {
+        use MediaEncryptionPolicy::*;
+        let host = encryption_offer(7, 1);
+        assert_eq!(negotiate_encryption(&host, HostRequirements, true), Ok(1));
+        assert_eq!(negotiate_encryption(&host, Automatic, false), Ok(5));
+        assert_eq!(negotiate_encryption(&host, Automatic, true), Ok(7));
+        assert_eq!(negotiate_encryption(&host, Prefer, false), Ok(7));
+        assert_eq!(negotiate_encryption(&host, Require, false), Ok(7));
+    }
+
+    #[test]
+    fn host_policy_overrides_preferences_and_strict_clients_reject_unavailable_media() {
+        use MediaEncryptionPolicy::*;
+        let mandatory = encryption_offer(7, 7);
+        for policy in MediaEncryptionPolicy::ALL {
+            assert_eq!(negotiate_encryption(&mandatory, policy, false), Ok(7));
+        }
+        let legacy = encryption_offer(1, 5);
+        assert_eq!(negotiate_encryption(&legacy, HostRequirements, false), Ok(5));
+        assert_eq!(negotiate_encryption(&legacy, Prefer, false), Ok(5));
+        assert_eq!(
+            negotiate_encryption(&legacy, Require, false),
+            Err(RtspError::MediaEncryptionUnavailable)
+        );
+        let audio_only = encryption_offer(13, 1);
+        assert_eq!(negotiate_encryption(&audio_only, Prefer, true), Ok(5));
+        assert_eq!(
+            negotiate_encryption(&audio_only, Require, true),
+            Err(RtspError::MediaEncryptionUnavailable)
+        );
+        let inconsistent = encryption_offer(5, 3);
+        assert_eq!(
+            negotiate_encryption(&inconsistent, HostRequirements, false),
+            Err(RtspError::HostMediaEncryptionIncompatible)
+        );
     }
 
     #[test]

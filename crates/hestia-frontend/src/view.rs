@@ -2,7 +2,8 @@
 
 use hestia_core::nvhttp::{AppInfo, codecs};
 use hestia_core::{
-    AudioLayout, CodecPreference, HostRecord, HostSnapshot, LaunchMode, Preset, StreamSettings, VideoRange, VideoScale,
+    AudioLayout, CodecPreference, HostRecord, HostSnapshot, LaunchMode, MediaEncryptionPolicy, Preset, StreamSettings,
+    VideoRange, VideoScale,
 };
 
 use crate::ui::{AppCard, HostCard, SettingsForm, View};
@@ -225,6 +226,11 @@ pub fn settings_form(s: &StreamSettings, native: Option<(u32, u32, u32)>) -> Set
         hdr_game_mapping: s.hdr_game_mapping,
         virtual_display: s.virtual_display,
         host_audio: s.play_audio_on_host,
+        media_encryption: index(
+            MediaEncryptionPolicy::ALL
+                .iter()
+                .position(|&policy| policy == s.media_encryption),
+        ),
         gamescope: s.launch_mode == LaunchMode::Gamescope,
         optimize: s.optimize_game_settings,
         clipboard: s.clipboard_sync,
@@ -283,6 +289,10 @@ pub fn settings_from_form(form: &SettingsForm, base: &StreamSettings) -> StreamS
         hdr_game_mapping: form.hdr_game_mapping,
         virtual_display: form.virtual_display,
         play_audio_on_host: form.host_audio,
+        media_encryption: MediaEncryptionPolicy::ALL
+            .get(form.media_encryption as usize)
+            .copied()
+            .unwrap_or(base.media_encryption),
         launch_mode: if form.gamescope {
             LaunchMode::Gamescope
         } else {

@@ -37,16 +37,29 @@ fn be16(b: &[u8], at: usize) -> u16 {
 impl MockHost {
     /// Stops sending video after the given frames while audio and ENet continue.
     pub fn stall_video(key: [u8; 16], frames: Vec<Vec<u8>>, packet_size: usize) -> Self {
-        Self::spawn(Ipv4Addr::LOCALHOST.into(), key, frames, packet_size, false, None)
+        Self::spawn(Ipv4Addr::LOCALHOST.into(), key, frames, packet_size, false, None, false)
     }
 
     pub fn start_hdr(key: [u8; 16], hdr: [u8; 24]) -> Self {
-        Self::spawn(Ipv4Addr::LOCALHOST.into(), key, Vec::new(), 1392, false, Some(hdr))
+        Self::spawn(
+            Ipv4Addr::LOCALHOST.into(),
+            key,
+            Vec::new(),
+            1392,
+            false,
+            Some(hdr),
+            false,
+        )
     }
 
     /// Streams the frames after START B and a video ping, then ends gracefully.
     pub fn start_on(addr: IpAddr, key: [u8; 16], frames: Vec<Vec<u8>>, packet_size: usize) -> Self {
-        Self::spawn(addr, key, frames, packet_size, true, None)
+        Self::spawn(addr, key, frames, packet_size, true, None, false)
+    }
+
+    /// Streams the frames with encrypted video, then ends gracefully.
+    pub fn start_protected_video(key: [u8; 16], frames: Vec<Vec<u8>>, packet_size: usize) -> Self {
+        Self::spawn(Ipv4Addr::LOCALHOST.into(), key, frames, packet_size, true, None, true)
     }
 
     fn spawn(
@@ -56,6 +69,7 @@ impl MockHost {
         packet_size: usize,
         terminate_after_video: bool,
         hdr: Option<[u8; 24]>,
+        protected_media: bool,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let announce = Arc::new(Mutex::new(None));
@@ -109,7 +123,10 @@ impl MockHost {
                     .header("CSeq", seq);
                     match method.as_str() {
                         "DESCRIBE" => {
-                            let mut body = b"a=x-ss-general.featureFlags:3\na=x-ss-general.encryptionSupported:5\na=x-ss-general.encryptionRequested:1\na=fmtp:97 surround-params=21101\n".to_vec();
+                            let supported = if protected_media { 7 } else { 1 };
+                            let mut body = format!(
+                                "a=x-ss-general.featureFlags:3\na=x-ss-general.encryptionSupported:{supported}\na=x-ss-general.encryptionRequested:1\na=fmtp:97 surround-params=21101\n"
+                            ).into_bytes();
                             if hdr.is_some() {
                                 body.extend_from_slice(b"a=fmtp:96 sprop-parameter-sets=AAAAAU\n");
                             }
@@ -288,6 +305,7 @@ impl MockHost {
                     }
                 };
                 let mut seq = 0u16;
+                let mut nonce = 0u64;
                 for (i, frame) in frames.iter().enumerate() {
                     let packets = crate::video::packetize(i as u32 + 1, frame, packet_size, 20, seq, i == 0);
                     seq = seq.wrapping_add(packets.len() as u16);
@@ -296,7 +314,19 @@ impl MockHost {
                         if n == 1 {
                             continue;
                         }
-                        video.send_to(p, client).unwrap();
+                        if protected_media {
+                            nonce += 1;
+                            let mut iv = [0u8; 12];
+                            iv[..8].copy_from_slice(&nonce.to_le_bytes());
+                            let (ciphertext, tag) = hestia_crypto::stream::gcm_encrypt(&key, &iv, p);
+                            let mut datagram = iv.to_vec();
+                            datagram.extend_from_slice(&[0; 4]);
+                            datagram.extend_from_slice(&tag);
+                            datagram.extend_from_slice(&ciphertext);
+                            video.send_to(&datagram, client).unwrap();
+                        } else {
+                            video.send_to(p, client).unwrap();
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
