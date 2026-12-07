@@ -1,5 +1,6 @@
 //! Short, paired UDP packet train for measuring a prospective media route.
 
+use std::fmt::Write as _;
 use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -12,6 +13,9 @@ pub const MAX_RATE_KBPS: u32 = 100_000;
 
 const RATES: [u32; 3] = [50, 75, 100];
 const INTERVAL_MS: u64 = 400;
+const MAX_LOSS_PERCENT: f64 = 0.5;
+const MAX_DELAY_VARIATION_MS: f64 = 10.0;
+const MIN_GOODPUT_PERCENT: u32 = 95;
 const START_MARKER: &[u8; 8] = b"HSPROBE2";
 const TAG_SIZE: usize = 16;
 const PROOF_SIZE: usize = TAG_SIZE + START_MARKER.len();
@@ -23,13 +27,28 @@ pub struct Sample {
     pub lost_percent: f64,
     pub delay_variation_p95_ms: f64,
     scheduled_kbps: u32,
+    expected_packets: u32,
+    received_packets: u32,
+    send_span_us: u64,
+    receive_span_us: u64,
 }
 
 impl Sample {
     fn within_limits(&self) -> bool {
-        self.lost_percent <= 0.5
-            && self.delay_variation_p95_ms <= 10.0
-            && self.received_kbps >= self.scheduled_kbps * 95 / 100
+        self.failed_checks().next().is_none()
+    }
+
+    fn failed_checks(&self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.lost_percent <= MAX_LOSS_PERCENT, "packet loss"),
+            (self.delay_variation_p95_ms <= MAX_DELAY_VARIATION_MS, "delay variation"),
+            (
+                self.received_kbps >= self.scheduled_kbps * MIN_GOODPUT_PERCENT / 100,
+                "received bitrate",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(passed, label)| (!passed).then_some(label))
     }
 
     fn assess(offered_kbps: u32, expected: u32, packet_size: u32, arrivals: &[(u32, u64)], path_baseline: i64) -> Self {
@@ -56,6 +75,10 @@ impl Sample {
             received_kbps: (u64::from(observed) * u64::from(packet_size) * 8000 / duration_us) as u32,
             lost_percent: f64::from(expected - observed) / f64::from(expected) * 100.0,
             delay_variation_p95_ms,
+            expected_packets: expected,
+            received_packets: observed,
+            send_span_us: send_span,
+            receive_span_us: receive_span,
         }
     }
 }
@@ -80,14 +103,19 @@ impl ProbeReport {
         let tested_kbps = self.samples[2].offered_kbps;
         if self.requested_kbps != tested_kbps {
             lines.push(format!(
-                "Requested {:.1} Mbps · tested {:.1} Mbps within the supported test range",
+                "Requested bitrate {:.1} Mbps · test ceiling {:.1} Mbps",
                 f64::from(self.requested_kbps) / 1000.0,
                 f64::from(tested_kbps) / 1000.0,
+            ));
+        } else {
+            lines.push(format!(
+                "Requested bitrate {:.1} Mbps",
+                f64::from(self.requested_kbps) / 1000.0
             ));
         }
         lines.extend(self.samples.iter().map(|sample| {
             format!(
-                "{:.1} Mbps tested · {:.1} Mbps received · {:.1}% lost · {:.1} ms p95 delay variation · {}",
+                "Target {:.1} Mbps · actual received {:.1} Mbps · {:.1}% lost · {:.1} ms p95 delay variation · {}",
                 f64::from(sample.offered_kbps) / 1000.0,
                 f64::from(sample.received_kbps) / 1000.0,
                 sample.lost_percent,
@@ -115,6 +143,36 @@ impl ProbeReport {
             None => "No tested bitrate stayed within the media loss and delay limits.".into(),
         });
         lines
+    }
+
+    /// Keep the measured spans and recommendation criteria in the shareable report.
+    pub fn render(&self) -> String {
+        let mut text = self.summary().join("\n");
+        let _ = writeln!(
+            text,
+            "\n\n== Probe details\n{INTERVAL_MS} ms per step. Rates count UDP payload bytes.\nPassing limits: loss ≤ {MAX_LOSS_PERCENT}%, p95 delay variation ≤ {MAX_DELAY_VARIATION_MS} ms, and received bitrate ≥ {MIN_GOODPUT_PERCENT}% of the scheduled rate.\np95 delay variation is measured relative to the quickest packet in the probe.\nThe recommendation keeps 20% headroom below the highest consecutive passing step."
+        );
+        for (i, sample) in self.samples.iter().enumerate() {
+            let failures = sample.failed_checks().collect::<Vec<_>>();
+            let _ = writeln!(
+                text,
+                "\nStep {}\n  Target {} kbps · scheduled {} kbps · actual received {} kbps\n  Authenticated packets {}/{} · loss {:.3}%\n  Send span {:.3} ms · receive span {:.3} ms · p95 delay variation {:.3} ms",
+                i + 1,
+                sample.offered_kbps,
+                sample.scheduled_kbps,
+                sample.received_kbps,
+                sample.received_packets,
+                sample.expected_packets,
+                sample.lost_percent,
+                sample.send_span_us as f64 / 1000.0,
+                sample.receive_span_us as f64 / 1000.0,
+                sample.delay_variation_p95_ms,
+            );
+            if !failures.is_empty() {
+                let _ = writeln!(text, "  Outside limits: {}", failures.join(", "));
+            }
+        }
+        text
     }
 
     /// Leave 20% headroom below the highest consecutive clean test rate.
@@ -256,6 +314,10 @@ mod tests {
             scheduled_kbps: 12_000,
             lost_percent: 0.0,
             delay_variation_p95_ms: 2.0,
+            expected_packets: 585,
+            received_packets: 585,
+            send_span_us: 399_000,
+            receive_span_us: 403_000,
         };
         let overloaded = Sample {
             offered_kbps: 18_000,
@@ -286,15 +348,25 @@ mod tests {
                     received_kbps,
                     lost_percent: 0.0,
                     delay_variation_p95_ms,
+                    expected_packets: offered_kbps * 400 / 8192,
+                    received_packets: offered_kbps * 400 / 8192,
+                    send_span_us: 399_000,
+                    receive_span_us: 399_500,
                 },
             ),
         };
         assert_eq!(report.suggested_kbps(), None);
         let summary = report.summary();
-        assert!(summary[1].ends_with("outside limits"));
+        assert_eq!(summary[1], "Requested bitrate 40.5 Mbps");
+        assert!(summary[2].starts_with("Target 20.2 Mbps · actual received 19.6 Mbps"));
         assert!(summary[2].ends_with("outside limits"));
-        assert!(summary[3].ends_with("within limits"));
-        assert!(summary[4].starts_with("A later step passed, but the lowest step did not."));
+        assert!(summary[3].ends_with("outside limits"));
+        assert!(summary[4].ends_with("within limits"));
+        assert!(summary[5].starts_with("A later step passed, but the lowest step did not."));
+        let details = report.render();
+        assert!(details.contains("Authenticated packets 1977/1977"));
+        assert!(details.contains("Outside limits: delay variation"));
+        assert!(details.contains("Send span 399.000 ms · receive span 399.500 ms"));
     }
 
     #[test]
@@ -338,6 +410,10 @@ mod tests {
             lost_percent: 0.0,
             delay_variation_p95_ms: 0.0,
             scheduled_kbps: MAX_RATE_KBPS,
+            expected_packets: 4882,
+            received_packets: 4882,
+            send_span_us: 399_000,
+            receive_span_us: 399_000,
         };
         let report = ProbeReport {
             ipv6: false,
@@ -347,7 +423,7 @@ mod tests {
             samples: [good; 3],
         };
         let summary = report.summary();
-        assert!(summary[1].contains("Requested 150.0 Mbps · tested 100.0 Mbps"));
+        assert_eq!(summary[1], "Requested bitrate 150.0 Mbps · test ceiling 100.0 Mbps");
         assert_eq!(
             summary.last().unwrap(),
             "Suggested starting bitrate at least 80.0 Mbps. The test stops at 100.0 Mbps."

@@ -402,7 +402,7 @@ fn run(cli: Cli) -> Result<()> {
             let id = resolve(&client, &host)?.id;
             let bitrate = bitrate.unwrap_or_else(|| client.settings_for_host(&id).0.bitrate_kbps);
             let result = client.test_media_route(&id, bitrate, packet_size)?;
-            println!("{}", result.summary().join("\n"));
+            print!("{}", result.render());
         }
         Command::HostReport { host, output } => {
             let id = resolve(&client, &host)?.id;
