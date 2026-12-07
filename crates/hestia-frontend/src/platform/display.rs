@@ -178,12 +178,22 @@ pub fn set_stream_mode(on: bool, orientation: hestia_core::StreamOrientation) {
 /// its own locks and never releases a running stream's. Dropping this
 /// releases them.
 pub struct BandwidthTestWifi {
+    #[cfg(target_os = "android")]
+    _session: std::sync::MutexGuard<'static, ()>,
     /// What Android did, for the report; `None` off Android.
     pub status: Option<String>,
 }
 
 pub fn hold_bandwidth_test_wifi() -> BandwidthTestWifi {
+    // A second controller invocation must wait for the first to release its
+    // bandwidth-test locks. Streaming uses a separate pair of Android locks.
+    #[cfg(target_os = "android")]
+    static SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(target_os = "android")]
+    let session = SESSION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     BandwidthTestWifi {
+        #[cfg(target_os = "android")]
+        _session: session,
         status: set_bandwidth_test_wifi(true),
     }
 }

@@ -111,11 +111,12 @@ impl Controller {
             // A stream keeps Wi-Fi out of power save; test with the same radio.
             let wifi = platform::hold_bandwidth_test_wifi();
             let result = core.test_media_route(&id, bitrate, packet_size);
-            let wifi = wifi.status.clone();
+            let wifi_status = wifi.status.clone();
+            drop(wifi);
             let result = result.map(|report| {
                 let now = std::time::SystemTime::now();
                 let mut text = format!("Hestia RS media bandwidth test — {}\n\n", hestia_core::report::utc(now));
-                if let Some(wifi) = &wifi {
+                if let Some(wifi) = &wifi_status {
                     text.push_str(&format!("Wi-Fi during the test: {wifi}\n"));
                 }
                 text.push_str(&report.render());

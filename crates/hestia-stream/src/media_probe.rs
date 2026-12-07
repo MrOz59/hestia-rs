@@ -331,6 +331,13 @@ pub fn measure(
         };
         return Err(io::Error::new(io::ErrorKind::TimedOut, detail));
     }
+    // A backward wall-clock adjustment can leave stamps in the valid range
+    // while skewing delay across stages. Use monotonic app times for that run.
+    if kernel_clock && !receive_clocks_agree(started_wall.elapsed().ok(), started.elapsed()) {
+        for (_, _, stamp) in samples.iter_mut().flatten() {
+            *stamp = None;
+        }
+    }
     Ok(report(
         peer.is_ipv6(),
         first_reply,
@@ -342,6 +349,12 @@ pub fn measure(
     ))
 }
 
+const CLOCK_ORIGIN_SLACK: Duration = Duration::from_millis(1);
+
+fn receive_clocks_agree(wall_elapsed: Option<Duration>, monotonic_elapsed: Duration) -> bool {
+    wall_elapsed.is_some_and(|elapsed| elapsed.abs_diff(monotonic_elapsed) <= CLOCK_ORIGIN_SLACK)
+}
+
 /// A kernel receive time on the same axis as the app's read times.
 ///
 /// Kernel stamps use the wall clock, so count them from the moment the probe
@@ -350,9 +363,8 @@ pub fn measure(
 /// read means the wall clock stepped. Treat that stamp as missing, which
 /// sends the whole run back to the app's read times.
 fn kernel_receive_time(at: SystemTime, started_wall: SystemTime, read_at_us: u64) -> Option<u64> {
-    const CLOCK_ORIGIN_SLACK_US: u64 = 1_000;
     let at_us = u64::try_from(at.duration_since(started_wall).ok()?.as_micros()).ok()?;
-    (at_us <= read_at_us + CLOCK_ORIGIN_SLACK_US).then_some(at_us)
+    (at_us <= read_at_us.saturating_add(CLOCK_ORIGIN_SLACK.as_micros() as u64)).then_some(at_us)
 }
 
 /// Judge the steps on kernel receive times when every packet has one, and
@@ -446,6 +458,9 @@ mod rx_stamp {
         if size < 0 {
             return Err(io::Error::last_os_error());
         }
+        if msg.msg_flags & libc::MSG_CTRUNC != 0 {
+            return Ok((size as usize, None));
+        }
         let mut stamp = None;
         // SAFETY: walk the control messages the kernel just wrote, within
         // msg_controllen, using the libc helpers.
@@ -453,11 +468,15 @@ mod rx_stamp {
             let mut cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
             while !cmsg.is_null() {
                 if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_TIMESTAMPNS {
-                    let at: libc::timespec = std::ptr::read_unaligned(libc::CMSG_DATA(cmsg).cast());
-                    stamp = u64::try_from(at.tv_sec)
-                        .ok()
-                        .zip(u32::try_from(at.tv_nsec).ok())
-                        .map(|(secs, nanos)| SystemTime::UNIX_EPOCH + Duration::new(secs, nanos));
+                    let expected_len = libc::CMSG_LEN(size_of::<libc::timespec>() as _);
+                    if (*cmsg).cmsg_len as usize == expected_len as usize {
+                        let at: libc::timespec = std::ptr::read_unaligned(libc::CMSG_DATA(cmsg).cast());
+                        stamp = u64::try_from(at.tv_sec)
+                            .ok()
+                            .zip(u32::try_from(at.tv_nsec).ok().filter(|&ns| ns < 1_000_000_000))
+                            .and_then(|(secs, nanos)| SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos)));
+                    }
+                    break;
                 }
                 cmsg = libc::CMSG_NXTHDR(&raw const msg, cmsg);
             }
@@ -693,6 +712,16 @@ mod tests {
             kernel_receive_time(start - Duration::from_millis(1), start, 5_200),
             None
         );
+    }
+
+    #[test]
+    fn either_direction_of_wall_clock_change_invalidates_kernel_times() {
+        let monotonic_elapsed = Duration::from_millis(1200);
+        let wall = |millis| Some(Duration::from_millis(millis));
+        assert!(receive_clocks_agree(wall(1201), monotonic_elapsed));
+        assert!(!receive_clocks_agree(wall(1190), monotonic_elapsed));
+        assert!(!receive_clocks_agree(wall(1210), monotonic_elapsed));
+        assert!(!receive_clocks_agree(None, monotonic_elapsed));
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
