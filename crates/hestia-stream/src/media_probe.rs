@@ -26,6 +26,12 @@ pub struct Sample {
 }
 
 impl Sample {
+    fn within_limits(&self) -> bool {
+        self.lost_percent <= 0.5
+            && self.delay_variation_p95_ms <= 10.0
+            && self.received_kbps >= self.scheduled_kbps * 95 / 100
+    }
+
     fn assess(offered_kbps: u32, expected: u32, packet_size: u32, arrivals: &[(u32, u64)], path_baseline: i64) -> Self {
         let observed = arrivals.len() as u32;
         let mut deltas: Vec<_> = arrivals.iter().map(|&(tx, rx)| rx as i64 - i64::from(tx)).collect();
@@ -81,11 +87,16 @@ impl ProbeReport {
         }
         lines.extend(self.samples.iter().map(|sample| {
             format!(
-                "{:.1} Mbps tested · {:.1} Mbps received · {:.1}% lost · {:.1} ms p95 delay variation",
+                "{:.1} Mbps tested · {:.1} Mbps received · {:.1}% lost · {:.1} ms p95 delay variation · {}",
                 f64::from(sample.offered_kbps) / 1000.0,
                 f64::from(sample.received_kbps) / 1000.0,
                 sample.lost_percent,
                 sample.delay_variation_p95_ms,
+                if sample.within_limits() {
+                    "within limits"
+                } else {
+                    "outside limits"
+                },
             )
         }));
         // A clean run at the capped rate says nothing about the link above it.
@@ -97,6 +108,10 @@ impl ProbeReport {
                 f64::from(tested_kbps) / 1000.0,
             ),
             Some(kbps) => format!("Suggested starting bitrate {:.1} Mbps", f64::from(kbps) / 1000.0),
+            None if self.samples.iter().any(Sample::within_limits) => {
+                "A later step passed, but the lowest step did not. No starting bitrate is suggested. Repeat the test to check consistency."
+                    .into()
+            }
             None => "No tested bitrate stayed within the media loss and delay limits.".into(),
         });
         lines
@@ -106,11 +121,7 @@ impl ProbeReport {
     pub fn suggested_kbps(&self) -> Option<u32> {
         self.samples
             .iter()
-            .take_while(|sample| {
-                sample.lost_percent <= 0.5
-                    && sample.delay_variation_p95_ms <= 10.0
-                    && sample.received_kbps >= sample.scheduled_kbps * 95 / 100
-            })
+            .take_while(|sample| sample.within_limits())
             .last()
             .map(|sample| sample.offered_kbps * 80 / 100)
     }
@@ -259,6 +270,31 @@ mod tests {
             samples: [good, overloaded, good],
         };
         assert_eq!(report.suggested_kbps(), Some(9600));
+    }
+
+    #[test]
+    fn a_later_passing_step_is_reported_when_lower_rates_fail() {
+        let report = ProbeReport {
+            ipv6: false,
+            first_reply_ms: 4.9,
+            packet_size: 1024,
+            requested_kbps: 40_500,
+            samples: [(20_250, 19_600, 43.7), (30_375, 30_375, 26.0), (40_500, 40_500, 9.5)].map(
+                |(offered_kbps, received_kbps, delay_variation_p95_ms)| Sample {
+                    offered_kbps,
+                    scheduled_kbps: offered_kbps,
+                    received_kbps,
+                    lost_percent: 0.0,
+                    delay_variation_p95_ms,
+                },
+            ),
+        };
+        assert_eq!(report.suggested_kbps(), None);
+        let summary = report.summary();
+        assert!(summary[1].ends_with("outside limits"));
+        assert!(summary[2].ends_with("outside limits"));
+        assert!(summary[3].ends_with("within limits"));
+        assert!(summary[4].starts_with("A later step passed, but the lowest step did not."));
     }
 
     #[test]
