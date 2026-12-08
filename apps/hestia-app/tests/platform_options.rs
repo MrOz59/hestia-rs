@@ -141,6 +141,47 @@ fn android_host_forms_stay_above_the_keyboard() {
 }
 
 #[test]
+fn host_editor_saves_a_named_connection_on_the_existing_card() {
+    use slint::{LogicalSize, ModelRc, VecModel};
+    use std::{cell::RefCell, rc::Rc};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.set_is_android(true);
+    ui.set_starting(false);
+    ui.window().set_size(LogicalSize::new(412.0, 915.0));
+    ui.show().unwrap();
+    ui.set_host_edit_connections(ModelRc::new(VecModel::from(vec![
+        "Home · 192.168.1.10:47989 (last used)".into(),
+    ])));
+    ui.set_host_edit_visible(true);
+    ui.set_host_edit_name("Haven".into());
+    ui.set_host_edit_address("haven.example.net".into());
+    ui.set_host_edit_connection_name("Public Wi-Fi".into());
+    for elapsed in [20, 400] {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(elapsed));
+        slint::platform::update_timers_and_animations();
+    }
+
+    row(&ui, "Home · 192.168.1.10:47989 (last used)", true);
+    row(&ui, "Add connection", true);
+    row(&ui, "Connection name (optional)", true);
+    let saved = Rc::new(RefCell::new(None));
+    let result = saved.clone();
+    ui.on_save_host_edit(move |name, address, label| {
+        result.replace(Some((name.to_string(), address.to_string(), label.to_string())));
+    });
+    ElementHandle::find_by_accessible_label(&ui, "Save host")
+        .next()
+        .unwrap()
+        .mock_single_click(slint::platform::PointerEventButton::Left);
+    assert_eq!(
+        saved.borrow().as_ref().unwrap(),
+        &("Haven".into(), "haven.example.net".into(), "Public Wi-Fi".into())
+    );
+}
+
+#[test]
 fn holding_an_offline_host_offers_edit_and_confirmed_delete() {
     use hestia_app::HostCard;
     use slint::platform::{PointerEventButton, WindowEvent};
@@ -202,7 +243,7 @@ fn holding_an_offline_host_offers_edit_and_confirmed_delete() {
     animation_finished();
 
     assert!(!opened.get());
-    row(&ui, "Edit", true);
+    row(&ui, "Edit host and connections", true);
     let press_delete = || {
         ElementHandle::find_by_accessible_label(&ui, "Delete")
             .next()
@@ -220,7 +261,7 @@ fn holding_an_offline_host_offers_edit_and_confirmed_delete() {
         .unwrap()
         .mock_single_click(button);
     animation_finished();
-    ElementHandle::find_by_accessible_label(&ui, "Edit")
+    ElementHandle::find_by_accessible_label(&ui, "Edit host and connections")
         .next()
         .unwrap()
         .mock_single_click(button);
@@ -228,7 +269,7 @@ fn holding_an_offline_host_offers_edit_and_confirmed_delete() {
     assert!(!opened.get());
     animation_finished();
     row(&ui, "Name", true);
-    row(&ui, "Host address", true);
+    row(&ui, "Add connection", true);
 }
 
 #[test]

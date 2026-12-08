@@ -130,10 +130,12 @@ export component AppWindow inherits Window {
     in-out property <bool> host-edit-visible;
     in-out property <string> host-edit-name;
     in-out property <string> host-edit-address;
+    in-out property <string> host-edit-connection-name;
+    in property <[string]> host-edit-connections;
     in property <string> host-edit-error;
     callback open-host-editor();
     callback edit-host(string);
-    callback save-host-edit(string, string);
+    callback save-host-edit(string, string, string);
     in property <string> host-detail;
     in property <[string]> host-chips;
     in property <[AppCard]> apps;
@@ -951,8 +953,7 @@ export component AppWindow inherits Window {
         }
 
         // ---------------------------------------------------------------
-        // Edit the paired host's local alias and its preferred connection.
-        // This never edits the hostname on Hermes or invalidates pairing.
+        // Edit the local alias and add connections to this host's pairing.
         if root.host-edit-visible: Modal {
             width: 100%;
             height: 100%;
@@ -962,6 +963,8 @@ export component AppWindow inherits Window {
                     host-alias.ensure-visible(ScrollBehavior.instant);
                 } else if (host-address.editing) {
                     host-address.ensure-visible(ScrollBehavior.instant);
+                } else if (connection-name.editing) {
+                    connection-name.ensure-visible(ScrollBehavior.instant);
                 }
             }
             hold-focus: root.dlg < 0;
@@ -991,8 +994,16 @@ export component AppWindow inherits Window {
             }
             VerticalLayout {
                 spacing: 4px;
+                DialogText { text: "Saved connections"; }
+                for connection in root.host-edit-connections: DialogText {
+                    text: connection;
+                    font-size: Theme.caption-size;
+                }
+            }
+            VerticalLayout {
+                spacing: 4px;
                 address-label := DialogText {
-                    text: "Host address";
+                    text: "Add connection";
                     font-size: Theme.caption-size;
                     accessible-role: none;
                 }
@@ -1004,10 +1015,23 @@ export component AppWindow inherits Window {
                     want-focus: root.dlg == 1;
                     nav(k) => {
                         if (k == Key.UpArrow) { root.dlg = 0; return true; }
-                        if (k == Key.DownArrow) { root.dlg = 3; return true; }
+                        if (k == Key.DownArrow) { root.dlg = 4; return true; }
                         return false;
                     }
                     entered => { root.dlg = 1; }
+                }
+                connection-name := TextField {
+                    accessible-label: "Connection name (optional)";
+                    placeholder: "Connection name (optional)";
+                    text <=> root.host-edit-connection-name;
+                    auto-edit: !root.is-android;
+                    want-focus: root.dlg == 4;
+                    nav(k) => {
+                        if (k == Key.UpArrow) { root.dlg = 1; return true; }
+                        if (k == Key.DownArrow) { root.dlg = 3; return true; }
+                        return false;
+                    }
+                    entered => { root.dlg = 4; }
                 }
             }
             if root.host-edit-error != "": DialogText { text: root.host-edit-error; }
@@ -1019,7 +1043,7 @@ export component AppWindow inherits Window {
                     want-focus: root.dlg == 2;
                     nav(k) => {
                         if (k == Key.RightArrow) { root.dlg = 3; return true; }
-                        if (k == Key.UpArrow) { root.dlg = 1; return true; }
+                        if (k == Key.UpArrow) { root.dlg = 4; return true; }
                         return false;
                     }
                     entered => { root.dlg = 2; }
@@ -1028,15 +1052,14 @@ export component AppWindow inherits Window {
                 ActionButton {
                     text: "Save host";
                     kind: 1;
-                    enabled: root.host-edit-address != "";
                     want-focus: root.dlg == 3;
                     nav(k) => {
                         if (k == Key.LeftArrow) { root.dlg = 2; return true; }
-                        if (k == Key.UpArrow) { root.dlg = 1; return true; }
+                        if (k == Key.UpArrow) { root.dlg = 4; return true; }
                         return false;
                     }
                     entered => { root.dlg = 3; }
-                    clicked => { root.save-host-edit(root.host-edit-name, root.host-edit-address); }
+                    clicked => { root.save-host-edit(root.host-edit-name, root.host-edit-address, root.host-edit-connection-name); }
                 }
             }
         }

@@ -220,6 +220,12 @@ impl View for SlintView<'_> {
     fn set_host_edit_address(&self, text: String) {
         self.0.set_host_edit_address(text.into());
     }
+    fn set_host_edit_connection_name(&self, text: String) {
+        self.0.set_host_edit_connection_name(text.into());
+    }
+    fn set_host_edit_connections(&self, connections: Vec<String>) {
+        self.0.set_host_edit_connections(strings(connections));
+    }
     fn set_host_edit_error(&self, text: String) {
         self.0.set_host_edit_error(text.into());
     }
@@ -581,7 +587,9 @@ pub(crate) fn wire(ui: &AppWindow, controller: &Arc<Controller>) {
     let c = controller.clone();
     ui.on_edit_host(move |id| c.edit_host(id.to_string()));
     let c = controller.clone();
-    ui.on_save_host_edit(move |name, address| c.save_host_edit(name.to_string(), address.to_string()));
+    ui.on_save_host_edit(move |name, address, connection_name| {
+        c.save_host_edit(name.to_string(), address.to_string(), connection_name.to_string())
+    });
 
     let c = controller.clone();
     ui.on_pair_retry(move || c.restart_pairing());

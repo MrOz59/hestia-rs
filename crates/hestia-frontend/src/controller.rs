@@ -484,24 +484,39 @@ impl Controller {
             return;
         };
         let name = host.display_name().to_owned();
-        let address = host.active_address().to_string();
+        let active = host.active_address();
+        let connections: Vec<_> = host
+            .known_addresses()
+            .into_iter()
+            .map(|address| {
+                let mut line = match &address.label {
+                    Some(label) => format!("{label} · {address}"),
+                    None => address.to_string(),
+                };
+                if address.is(&active.address) {
+                    line.push_str(" (last used)");
+                }
+                line
+            })
+            .collect();
         self.state().editing_host = Some(id);
         self.ui(move |ui| {
             ui.set_host_edit_name(name);
-            ui.set_host_edit_address(address);
+            ui.set_host_edit_connections(connections);
+            ui.set_host_edit_address(String::new());
+            ui.set_host_edit_connection_name(String::new());
             ui.set_host_edit_error(String::new());
             ui.set_host_edit_visible(true);
         });
     }
 
-    /// The edit dialog's Save. The pairing stays: it belongs to the host,
-    /// not to an address.
-    pub fn save_host_edit(self: &Shared, name: String, address: String) {
+    /// Saves the name and any additional connection on the paired host.
+    pub fn save_host_edit(self: &Shared, name: String, address: String, connection_name: String) {
         let Some(core) = self.core() else { return };
         let Some(id) = self.state().editing_host.clone() else {
             return;
         };
-        if let Err(e) = core.edit_host_details(&id, &name, &address) {
+        if let Err(e) = core.edit_host_details(&id, &name, &address, &connection_name) {
             let message = e.to_string();
             self.ui(move |ui| ui.set_host_edit_error(message));
             return;
@@ -527,9 +542,12 @@ impl Controller {
             ui.set_host_edit_error(String::new());
         });
         self.push_hosts();
-        // Whether it answers at the new address.
         self.refresh_host(id);
-        self.toast("Host updated");
+        self.toast(if address.trim().is_empty() {
+            "Host updated"
+        } else {
+            "Connection saved"
+        });
     }
 
     /// Forgets the open host (its pairing too).
