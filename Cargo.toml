@@ -32,7 +32,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-only"
-repository = "https://github.com/MrOz59/hestia-rs"
+repository = "https://github.com/Open-Pantheon/hestia"
 authors = ["MrOz59"]
 
 [workspace.dependencies]

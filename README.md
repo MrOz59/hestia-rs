@@ -1,6 +1,6 @@
 # Hestia RS
 
-A game-streaming client for [Hermes](https://github.com/MrOz59/Hermes), written
+A game-streaming client for [Hermes](https://github.com/Open-Pantheon/Hermes), written
 in Rust: a modular core with the whole protocol stack in pure Rust, a UI in
 [Slint](https://slint.dev) that sits behind a port (so the toolkit can be
 replaced), and Linux on Wayland and Android (phones, tablets, Android TV) as
