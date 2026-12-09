@@ -161,7 +161,7 @@ fn fill_sample_data(ui: &AppWindow) {
             armed: true,
         },
     ]));
-    ui.set_tools_clipboard_text("https://github.com/MrOz59/hestia-rs".into());
+    ui.set_tools_clipboard_text("https://github.com/Open-Pantheon/hestia".into());
     ui.set_tools_permissions(
         "Allowed: view streams, list apps, launch apps, keyboard, mouse, gamepads, clipboard. Not allowed: server commands."
             .into(),
