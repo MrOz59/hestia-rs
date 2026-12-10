@@ -11,7 +11,7 @@ use hestia_core::report::StatsSample;
 use hestia_core::shortcuts::{ShortcutAction, Shortcuts};
 use hestia_core::stream::input::Modifiers;
 use hestia_core::stream::{InputEvent, SessionListener, StreamEvent, StreamStats};
-use hestia_core::{LaunchedSession, ManagedStream, StreamHost};
+use hestia_core::{HostSnapshot, LaunchedSession, ManagedStream, StreamHost};
 use hestia_core::{StatsLayout, TouchMode, VideoRange};
 use hestia_media::{DecodeStats, DecodingSink};
 use log::{info, warn};
@@ -27,13 +27,30 @@ use crate::video_backend::StreamVideo;
 use crate::virtual_pad::PadState;
 use crate::{hostinfo, keymap, platform, typing};
 
+/// Whether the on-screen keyboard should type printable ASCII as key taps.
+///
+/// Hermes on Linux types UTF-8 text as Ctrl+Shift+U, the code point and
+/// Return, which only an input method understands: the lock screen and the
+/// login greeter see digits and a Return per character, so a password can't
+/// be typed and each attempt counts as a failed login. The Hestia API that
+/// fills `capabilities` is often unreachable from outside the home network,
+/// so the Hermes-only fields of the paired `/serverinfo` count as well.
+fn types_ascii_as_keys(snapshot: &HostSnapshot) -> bool {
+    snapshot.capabilities.is_some()
+        || snapshot
+            .info
+            .as_ref()
+            .is_some_and(|info| info.hevc_hdr10plus_status.is_some() || info.av1_hdr10plus_status.is_some())
+}
+
 pub(super) struct ActiveStream {
     launch: Launch,
     revealed: Arc<AtomicBool>,
     generation: u64,
     out: Output,
     host_id: String,
-    hermes: bool,
+    /// Type printable ASCII from the on-screen keyboard as key taps.
+    ascii_as_keys: bool,
     input: StreamInput,
     report: SharedReport,
     decode: Arc<DecodeStats>,
@@ -314,6 +331,9 @@ struct Listener {
     host_id: String,
     /// Hermes host: ask it how it serves the stream once frames flow.
     hermes: bool,
+    /// Hermes host, also when its Hestia API is out of reach (see
+    /// [`types_ascii_as_keys`]).
+    ascii_as_keys: bool,
     /// "1920×1080@60 H264", known once the handshake is done.
     video: Mutex<String>,
     first_frame: AtomicBool,
@@ -714,6 +734,17 @@ impl Controller {
         let radio = Arc::new(Mutex::new(RadioWatch::default()));
         let stream_width = config.width;
         let size = format!("{}×{}", config.width, config.height);
+        // One lock for both: a state guard taken inside the struct literal
+        // below lives until the end of the statement, so a second one there
+        // would wait on the first forever.
+        let (hermes, ascii_as_keys) = {
+            let state = self.state();
+            let snapshot = state.snapshots.get(&host_id);
+            (
+                snapshot.is_some_and(|s| s.capabilities.is_some()),
+                snapshot.is_some_and(types_ascii_as_keys),
+            )
+        };
         let listener = Arc::new(Listener {
             controller: self.clone(),
             generation,
@@ -727,11 +758,8 @@ impl Controller {
             target_fps: config.fps,
             spikes: Mutex::new(SpikeHistory::default()),
             host_id: host_id.clone(),
-            hermes: self
-                .state()
-                .snapshots
-                .get(&host_id)
-                .is_some_and(|s| s.capabilities.is_some()),
+            hermes,
+            ascii_as_keys,
             video: Mutex::new(size.clone()),
             first_frame: AtomicBool::new(false),
             provenance_requested: AtomicBool::new(false),
@@ -846,7 +874,7 @@ impl Controller {
                 swallowed_keys: Mutex::new(HashSet::new()),
             },
             host_id,
-            hermes: listener.hermes,
+            ascii_as_keys: listener.ascii_as_keys,
             input,
             report: session_report,
             decode,
@@ -1631,7 +1659,7 @@ impl Controller {
     /// Text and deletions from the on-screen keyboard, typed on the host.
     pub(super) fn stream_ime(self: &Shared, event: ImeEvent) {
         if let Some(active) = self.active_stream().as_ref() {
-            stream_input::ime(event, active.hermes, |event| active.out.send(&event));
+            stream_input::ime(event, active.ascii_as_keys, |event| active.out.send(&event));
         }
     }
 
@@ -1732,6 +1760,35 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hermes_serverinfo_types_ascii_as_keys_without_the_hestia_api() {
+        let mut snapshot = hestia_core::HostSnapshot {
+            record: hestia_core::HostRecord::default(),
+            online: true,
+            paired: true,
+            info: None,
+            capabilities: None,
+            diagnostics: None,
+            error: None,
+        };
+        // Nothing says Hermes: other hosts keep UTF-8 text for any layout.
+        assert!(!super::types_ascii_as_keys(&snapshot));
+        snapshot.info = Some(hestia_core::nvhttp::ServerInfo::default());
+        assert!(!super::types_ascii_as_keys(&snapshot));
+        // Away from home the Hestia API times out, but the paired
+        // /serverinfo still carries Hermes' own fields.
+        snapshot.info = Some(hestia_core::nvhttp::ServerInfo {
+            av1_hdr10plus_status: Some("encoder".into()),
+            ..Default::default()
+        });
+        assert!(super::types_ascii_as_keys(&snapshot));
+        snapshot.info = Some(hestia_core::nvhttp::ServerInfo {
+            hevc_hdr10plus_status: Some("available".into()),
+            ..Default::default()
+        });
+        assert!(super::types_ascii_as_keys(&snapshot));
+    }
+
     #[test]
     fn hdr_notice_distinguishes_ten_bit_video_from_hdr10_and_dynamic_metadata() {
         let mut status = super::HdrStatus {
