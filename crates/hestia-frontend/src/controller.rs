@@ -144,14 +144,16 @@ impl Controller {
         self.handle.clone()
     }
 
+    /// Quick feedback: shown for 4 seconds, or until the next message after
+    /// a second.
     fn toast(self: &Shared, message: impl Into<String>) {
-        self.toast_for(message, Duration::from_secs(4));
+        self.note(notes::Kind::Toast, message.into(), Duration::from_secs(4), false);
     }
 
-    /// A toast that clears itself after `shown_for`. It waits for the
+    /// A toast to be read in full: shown for all of `shown_for`, after the
     /// message showing before it, if any.
     fn toast_for(self: &Shared, message: impl Into<String>, shown_for: Duration) {
-        self.note(notes::Kind::Toast, message.into(), shown_for);
+        self.note(notes::Kind::Toast, message.into(), shown_for, true);
     }
 
     // ------------------------------------------------------------------

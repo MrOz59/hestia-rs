@@ -1,14 +1,20 @@
 //! Messages at the bottom of the screen, one at a time: a toast or the
-//! stream's banner waits for the one showing to finish instead of covering
-//! it.
+//! stream's banner waits for the one showing instead of covering it.
+//!
+//! Messages that must be read in full (the host's notices at stream start,
+//! the stream banner) keep their whole time. An ordinary toast, quick
+//! feedback for a tap, gives way to the next message after a second, and a
+//! newer ordinary toast replaces an older one still waiting.
 
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Controller, Shared};
 
 /// Messages kept waiting at most; the oldest waiting one goes first.
 const MAX_WAITING: usize = 4;
+/// How long an ordinary toast stays at least before the next message.
+const MIN_SHOWN: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Kind {
@@ -25,23 +31,39 @@ pub(super) struct Note {
     pub(super) kind: Kind,
     pub(super) text: String,
     pub(super) shown_for: Duration,
+    /// Shown for all of `shown_for`, even when another message waits.
+    pub(super) keep: bool,
+}
+
+/// What [`NoteQueue::push`] asks for.
+#[derive(Debug, PartialEq)]
+pub(super) enum Push {
+    /// Nothing is showing: show this now.
+    Show(Note),
+    /// End the message showing (`id`) after `after`; the new one is next.
+    CutShort { id: u64, after: Duration },
+    /// It waits its turn, or it was already there.
+    Wait,
 }
 
 #[derive(Default)]
 pub(super) struct NoteQueue {
     next_id: u64,
-    showing: Option<Note>,
+    showing: Option<(Note, Instant)>,
     waiting: VecDeque<Note>,
 }
 
 impl NoteQueue {
-    /// Adds a message; returns it when it can show right away.
-    pub(super) fn push(&mut self, kind: Kind, text: String, shown_for: Duration) -> Option<Note> {
+    pub(super) fn push(&mut self, kind: Kind, text: String, shown_for: Duration, keep: bool) -> Push {
+        self.push_at(kind, text, shown_for, keep, Instant::now())
+    }
+
+    fn push_at(&mut self, kind: Kind, text: String, shown_for: Duration, keep: bool, now: Instant) -> Push {
         // The same message again (a repeated error, say) isn't queued twice,
         // nor one that is already a line of a toast showing or waiting.
         let same = |n: &Note| n.kind == kind && (n.text == text || n.text.lines().any(|l| l == text));
-        if self.showing.as_ref().is_some_and(same) || self.waiting.iter().any(same) {
-            return None;
+        if self.showing.as_ref().is_some_and(|(n, _)| same(n)) || self.waiting.iter().any(same) {
+            return Push::Wait;
         }
         self.next_id += 1;
         let note = Note {
@@ -49,35 +71,54 @@ impl NoteQueue {
             kind,
             text,
             shown_for,
+            keep,
         };
-        if self.showing.is_none() {
-            self.showing = Some(note.clone());
-            return Some(note);
+        let Some((showing, since)) = &self.showing else {
+            self.showing = Some((note.clone(), now));
+            return Push::Show(note);
+        };
+        let cut = (!showing.keep).then(|| Push::CutShort {
+            id: showing.id,
+            after: MIN_SHOWN.saturating_sub(now.saturating_duration_since(*since)),
+        });
+        if !note.keep {
+            // Only the newest quick feedback still matters.
+            self.waiting.retain(|n| n.keep);
         }
         if self.waiting.len() == MAX_WAITING {
             self.waiting.pop_front();
         }
         self.waiting.push_back(note);
-        None
+        cut.unwrap_or(Push::Wait)
     }
 
     /// Message `id` has had its time; returns what to clear and what shows next.
     pub(super) fn done(&mut self, id: u64) -> Option<(Note, Option<Note>)> {
-        if self.showing.as_ref().is_none_or(|n| n.id != id) {
+        self.done_at(id, Instant::now())
+    }
+
+    fn done_at(&mut self, id: u64, now: Instant) -> Option<(Note, Option<Note>)> {
+        if self.showing.as_ref().is_none_or(|(n, _)| n.id != id) {
             return None;
         }
-        let finished = self.showing.take()?;
-        self.showing = self.waiting.pop_front();
-        Some((finished, self.showing.clone()))
+        let (finished, _) = self.showing.take()?;
+        self.showing = self.waiting.pop_front().map(|n| (n, now));
+        Some((finished, self.showing.as_ref().map(|(n, _)| n.clone())))
     }
 }
 
 impl Controller {
-    /// Queues a message; it shows once the one before it is gone.
-    pub(super) fn note(self: &Shared, kind: Kind, text: String, shown_for: Duration) {
-        let now = self.notes().push(kind, text, shown_for);
-        if let Some(note) = now {
-            self.show_note(note);
+    /// Queues a message; it shows once the one before it is gone. `keep`
+    /// gives it all of `shown_for` even when another message waits.
+    pub(super) fn note(self: &Shared, kind: Kind, text: String, shown_for: Duration, keep: bool) {
+        let push = self.notes().push(kind, text, shown_for, keep);
+        match push {
+            Push::Show(note) => self.show_note(note),
+            Push::CutShort { id, after } => {
+                let c = self.clone();
+                self.ui_after(after, move |_| c.note_done(id));
+            }
+            Push::Wait => {}
         }
     }
 
@@ -120,51 +161,107 @@ mod tests {
 
     const S: Duration = Duration::from_secs(4);
 
+    fn shown(push: Push) -> Note {
+        match push {
+            Push::Show(note) => note,
+            other => panic!("expected Show, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn messages_show_one_after_the_other() {
+    fn kept_messages_show_one_after_the_other_in_full() {
+        let t = Instant::now();
         let mut q = NoteQueue::default();
-        let first = q.push(Kind::Toast, "one".into(), S).expect("shows now");
-        assert!(q.push(Kind::Banner { generation: 1 }, "two".into(), S).is_none());
-        assert!(q.push(Kind::Toast, "three".into(), S).is_none());
-        let (done, next) = q.done(first.id).unwrap();
+        let first = shown(q.push_at(Kind::Toast, "one".into(), S, true, t));
+        assert_eq!(
+            q.push_at(Kind::Banner { generation: 1 }, "two".into(), S, true, t),
+            Push::Wait
+        );
+        let (done, next) = q.done_at(first.id, t + S).unwrap();
         assert_eq!(done.text, "one");
         let next = next.unwrap();
         assert_eq!(next.text, "two");
-        let (_, next) = q.done(next.id).unwrap();
-        let next = next.unwrap();
-        assert_eq!(next.text, "three");
-        assert_eq!(q.done(next.id).unwrap().1, None);
+        assert_eq!(q.done_at(next.id, t + S + S).unwrap().1, None);
+    }
+
+    #[test]
+    fn a_quick_toast_gives_way_after_a_second() {
+        let t = Instant::now();
+        let mut q = NoteQueue::default();
+        let first = shown(q.push_at(Kind::Toast, "Mouse capture on".into(), S, false, t));
+        let cut = q.push_at(
+            Kind::Toast,
+            "Mouse capture off".into(),
+            S,
+            false,
+            t + Duration::from_millis(300),
+        );
+        assert_eq!(
+            cut,
+            Push::CutShort {
+                id: first.id,
+                after: Duration::from_millis(700)
+            }
+        );
+        // A third tap replaces the second while it waits.
+        q.push_at(
+            Kind::Toast,
+            "Mouse capture on again".into(),
+            S,
+            false,
+            t + Duration::from_millis(500),
+        );
+        let (_, next) = q.done_at(first.id, t + Duration::from_secs(1)).unwrap();
+        assert_eq!(next.unwrap().text, "Mouse capture on again");
+        assert!(q.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_kept_message_is_not_cut_or_replaced() {
+        let t = Instant::now();
+        let mut q = NoteQueue::default();
+        let first = shown(q.push_at(Kind::Toast, "host notice".into(), S, true, t));
+        q.push_at(Kind::Banner { generation: 1 }, "banner".into(), S, true, t);
+        assert_eq!(q.push_at(Kind::Toast, "tap".into(), S, false, t), Push::Wait);
+        let (_, next) = q.done_at(first.id, t + S).unwrap();
+        assert_eq!(next.unwrap().text, "banner");
+        assert_eq!(q.waiting.len(), 1);
     }
 
     #[test]
     fn a_stale_timer_changes_nothing() {
+        let t = Instant::now();
         let mut q = NoteQueue::default();
-        let first = q.push(Kind::Toast, "one".into(), S).unwrap();
-        q.push(Kind::Toast, "two".into(), S);
-        let (_, second) = q.done(first.id).unwrap();
-        assert!(q.done(first.id).is_none());
+        let first = shown(q.push_at(Kind::Toast, "one".into(), S, true, t));
+        q.push_at(Kind::Toast, "two".into(), S, true, t);
+        let (_, second) = q.done_at(first.id, t + S).unwrap();
+        assert!(q.done_at(first.id, t + S).is_none());
         assert_eq!(second.unwrap().text, "two");
     }
 
     #[test]
     fn repeats_are_dropped_and_the_wait_is_bounded() {
+        let t = Instant::now();
         let mut q = NoteQueue::default();
-        let first = q.push(Kind::Toast, "busy".into(), S).unwrap();
-        assert!(q.push(Kind::Toast, "busy".into(), S).is_none());
+        let first = shown(q.push_at(Kind::Toast, "busy".into(), S, true, t));
+        assert_eq!(q.push_at(Kind::Toast, "busy".into(), S, true, t), Push::Wait);
         for i in 0..10 {
-            q.push(Kind::Toast, format!("m{i}"), S);
+            q.push_at(Kind::Toast, format!("m{i}"), S, true, t);
         }
         assert_eq!(q.waiting.len(), MAX_WAITING);
-        let (_, next) = q.done(first.id).unwrap();
+        let (_, next) = q.done_at(first.id, t + S).unwrap();
         assert_eq!(next.unwrap().text, "m6");
     }
 
     #[test]
     fn a_line_already_in_the_toast_is_not_shown_again() {
+        let t = Instant::now();
         let mut q = NoteQueue::default();
-        q.push(Kind::Toast, "HDR is 8-bit.\nReceiving HDR10.".into(), S)
-            .unwrap();
-        assert!(q.push(Kind::Toast, "Receiving HDR10.".into(), S).is_none());
+        shown(q.push_at(Kind::Toast, "HDR is 8-bit.\nReceiving HDR10.".into(), S, true, t));
+        assert_eq!(
+            q.push_at(Kind::Toast, "Receiving HDR10.".into(), S, false, t),
+            Push::Wait
+        );
         assert!(q.waiting.is_empty());
     }
 }

@@ -1770,7 +1770,12 @@ impl Controller {
         if self.active_stream().as_ref().is_none_or(|a| a.generation != generation) {
             return;
         }
-        self.note(super::notes::Kind::Banner { generation }, text, Duration::from_secs(8));
+        self.note(
+            super::notes::Kind::Banner { generation },
+            text,
+            Duration::from_secs(8),
+            true,
+        );
     }
 }
 
