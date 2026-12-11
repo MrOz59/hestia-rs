@@ -151,6 +151,37 @@ pub struct SessionPrepareResponse {
     pub session_id: String,
     pub virtual_display: PreparedDisplay,
     pub warnings: Vec<String>,
+    /// Short notices for the user, such as an HDR stream that will be 8-bit
+    /// and why. Older hosts send none.
+    pub notices: Vec<String>,
+}
+
+impl SessionPrepareResponse {
+    /// At most this many notices are shown.
+    pub const MAX_NOTICES: usize = 3;
+    /// A notice longer than this many characters is cut.
+    pub const MAX_NOTICE_CHARS: usize = 200;
+
+    /// The host's notices as they may be shown and logged: each on one line,
+    /// without control characters, cut to [`Self::MAX_NOTICE_CHARS`], empty
+    /// ones dropped, at most [`Self::MAX_NOTICES`].
+    pub fn user_notices(&self) -> Vec<String> {
+        self.notices
+            .iter()
+            .map(|notice| {
+                let line: String = notice.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+                let line = line.trim();
+                if line.chars().count() > Self::MAX_NOTICE_CHARS {
+                    let cut: String = line.chars().take(Self::MAX_NOTICE_CHARS - 1).collect();
+                    format!("{}\u{2026}", cut.trim_end())
+                } else {
+                    line.to_string()
+                }
+            })
+            .filter(|notice| !notice.is_empty())
+            .take(Self::MAX_NOTICES)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -230,6 +261,36 @@ pub(crate) struct ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepare_response_notices_are_optional() {
+        let old: SessionPrepareResponse =
+            serde_json::from_str(r#"{"ok": true, "session_id": "hestia-x", "warnings": ["w"]}"#).unwrap();
+        assert!(old.notices.is_empty());
+        let new: SessionPrepareResponse =
+            serde_json::from_str(r#"{"ok": true, "notices": ["HDR is 8-bit for now"]}"#).unwrap();
+        assert_eq!(new.notices, vec!["HDR is 8-bit for now".to_string()]);
+    }
+
+    #[test]
+    fn user_notices_are_bounded_single_lines() {
+        let long = "a".repeat(300);
+        let response = SessionPrepareResponse {
+            notices: vec![
+                "one\ntwo\u{1b}[31m".into(),
+                "   ".into(),
+                long,
+                "third".into(),
+                "fourth".into(),
+            ],
+            ..Default::default()
+        };
+        let shown = response.user_notices();
+        assert_eq!(shown.len(), SessionPrepareResponse::MAX_NOTICES);
+        assert_eq!(shown[0], "one two [31m");
+        assert_eq!(shown[1].chars().count(), SessionPrepareResponse::MAX_NOTICE_CHARS);
+        assert_eq!(shown[2], "third");
+    }
 
     #[test]
     fn capabilities_parse_and_tolerate_unknown_fields() {

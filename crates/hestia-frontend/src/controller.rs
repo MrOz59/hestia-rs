@@ -30,6 +30,7 @@ mod clipboard;
 mod debug;
 mod hdr_check;
 mod launch;
+mod notes;
 mod profiles;
 mod report;
 mod streaming;
@@ -80,6 +81,8 @@ pub struct Controller {
     raw_touch: AtomicBool,
     /// The report screen's content.
     last_report: Mutex<Option<report::LastReport>>,
+    /// Toasts and the stream banner, shown one at a time.
+    notes: Mutex<notes::NoteQueue>,
 }
 
 /// The controller is shared by the shell's callbacks and its worker threads.
@@ -110,7 +113,12 @@ impl Controller {
             touch_mode: AtomicU8::new(0),
             raw_touch: AtomicBool::new(false),
             last_report: Mutex::new(None),
+            notes: Mutex::new(notes::NoteQueue::default()),
         })
+    }
+
+    fn notes(&self) -> MutexGuard<'_, notes::NoteQueue> {
+        self.notes.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -136,15 +144,16 @@ impl Controller {
         self.handle.clone()
     }
 
+    /// Quick feedback: shown for 4 seconds, or until the next message after
+    /// a second.
     fn toast(self: &Shared, message: impl Into<String>) {
-        let message: String = message.into();
-        let shown = message.clone();
-        self.ui(move |ui| ui.set_toast(shown));
-        self.ui_after(Duration::from_secs(4), move |ui| {
-            if ui.toast() == message {
-                ui.set_toast(String::new());
-            }
-        });
+        self.note(notes::Kind::Toast, message.into(), Duration::from_secs(4), false);
+    }
+
+    /// A toast to be read in full: shown for all of `shown_for`, after the
+    /// message showing before it, if any.
+    fn toast_for(self: &Shared, message: impl Into<String>, shown_for: Duration) {
+        self.note(notes::Kind::Toast, message.into(), shown_for, true);
     }
 
     // ------------------------------------------------------------------
@@ -1128,7 +1137,14 @@ impl Controller {
         let c = self.clone();
         spawn("hestia-quit", move || {
             let Some(core) = c.core() else { return };
-            match core.quit(&id) {
+            let started = std::time::Instant::now();
+            let result = core.quit(&id);
+            info!(
+                "quit on the host answered after {:?}: {:?}",
+                started.elapsed(),
+                result.as_ref().err()
+            );
+            match result {
                 Ok(()) => c.toast("App closed"),
                 Err(e) => c.toast(format!("Could not quit: {e}")),
             }

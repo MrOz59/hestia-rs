@@ -1612,6 +1612,9 @@ impl HestiaClient {
                 for warning in &prepared.warnings {
                     warn!("Hermes session warning: {warning}");
                 }
+                for notice in prepared.user_notices() {
+                    warn!("Hermes notice: {notice}");
+                }
                 Ok(Some(prepared))
             }
             Err(e) => Err(if e.is_permission_denied() {
