@@ -37,8 +37,9 @@ pub(super) struct NoteQueue {
 impl NoteQueue {
     /// Adds a message; returns it when it can show right away.
     pub(super) fn push(&mut self, kind: Kind, text: String, shown_for: Duration) -> Option<Note> {
-        // The same message again (a repeated error, say) isn't queued twice.
-        let same = |n: &Note| n.kind == kind && n.text == text;
+        // The same message again (a repeated error, say) isn't queued twice,
+        // nor one that is already a line of a toast showing or waiting.
+        let same = |n: &Note| n.kind == kind && (n.text == text || n.text.lines().any(|l| l == text));
         if self.showing.as_ref().is_some_and(same) || self.waiting.iter().any(same) {
             return None;
         }
@@ -156,5 +157,14 @@ mod tests {
         assert_eq!(q.waiting.len(), MAX_WAITING);
         let (_, next) = q.done(first.id).unwrap();
         assert_eq!(next.unwrap().text, "m6");
+    }
+
+    #[test]
+    fn a_line_already_in_the_toast_is_not_shown_again() {
+        let mut q = NoteQueue::default();
+        q.push(Kind::Toast, "HDR is 8-bit.\nReceiving HDR10.".into(), S)
+            .unwrap();
+        assert!(q.push(Kind::Toast, "Receiving HDR10.".into(), S).is_none());
+        assert!(q.waiting.is_empty());
     }
 }
