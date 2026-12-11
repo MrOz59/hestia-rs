@@ -1770,13 +1770,7 @@ impl Controller {
         if self.active_stream().as_ref().is_none_or(|a| a.generation != generation) {
             return;
         }
-        let shown = text.clone();
-        self.ui(move |ui| ui.set_stream_banner(shown));
-        self.ui_after(Duration::from_secs(8), move |ui| {
-            if ui.stream_banner() == text {
-                ui.set_stream_banner(String::new());
-            }
-        });
+        self.note(super::notes::Kind::Banner { generation }, text, Duration::from_secs(8));
     }
 }
 

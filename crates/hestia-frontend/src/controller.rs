@@ -30,6 +30,7 @@ mod clipboard;
 mod debug;
 mod hdr_check;
 mod launch;
+mod notes;
 mod profiles;
 mod report;
 mod streaming;
@@ -80,6 +81,8 @@ pub struct Controller {
     raw_touch: AtomicBool,
     /// The report screen's content.
     last_report: Mutex<Option<report::LastReport>>,
+    /// Toasts and the stream banner, shown one at a time.
+    notes: Mutex<notes::NoteQueue>,
 }
 
 /// The controller is shared by the shell's callbacks and its worker threads.
@@ -110,7 +113,12 @@ impl Controller {
             touch_mode: AtomicU8::new(0),
             raw_touch: AtomicBool::new(false),
             last_report: Mutex::new(None),
+            notes: Mutex::new(notes::NoteQueue::default()),
         })
+    }
+
+    fn notes(&self) -> MutexGuard<'_, notes::NoteQueue> {
+        self.notes.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -140,16 +148,10 @@ impl Controller {
         self.toast_for(message, Duration::from_secs(4));
     }
 
-    /// A toast that clears itself after `shown_for`, unless another replaced it.
+    /// A toast that clears itself after `shown_for`. It waits for the
+    /// message showing before it, if any.
     fn toast_for(self: &Shared, message: impl Into<String>, shown_for: Duration) {
-        let message: String = message.into();
-        let shown = message.clone();
-        self.ui(move |ui| ui.set_toast(shown));
-        self.ui_after(shown_for, move |ui| {
-            if ui.toast() == message {
-                ui.set_toast(String::new());
-            }
-        });
+        self.note(notes::Kind::Toast, message.into(), shown_for);
     }
 
     // ------------------------------------------------------------------
