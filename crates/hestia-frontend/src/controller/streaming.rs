@@ -60,6 +60,9 @@ pub(super) struct ActiveStream {
     /// Bluetooth, Wi-Fi and the audio route while the stream runs.
     radio: Arc<Mutex<RadioWatch>>,
     hdr: Arc<Mutex<HdrStatus>>,
+    /// The host's notices from preparing the session, shown with the
+    /// stream's own notice once the picture is up.
+    host_notices: Vec<String>,
 }
 
 #[derive(Default)]
@@ -882,6 +885,7 @@ impl Controller {
             audio,
             radio,
             hdr,
+            host_notices: launched.prepared.as_ref().map(|p| p.user_notices()).unwrap_or_default(),
         });
         if let Some(previous) = previous {
             previous.present.close();
@@ -937,7 +941,7 @@ impl Controller {
     }
 
     fn await_launch_picture(self: &Shared, ui: &dyn View, generation: u64, connected: Instant) {
-        let (launch, ready, revealed, hdr) = {
+        let (launch, ready, revealed, hdr, host_notices) = {
             let guard = self.active_stream();
             let Some(active) = guard.as_ref().filter(|a| a.generation == generation) else {
                 return;
@@ -952,7 +956,13 @@ impl Controller {
                 .visible_releases
                 .map_or(handoff, |count| count > 0);
             let ready = handoff || active.present.gpu.drawn.load(Ordering::Relaxed) != 0;
-            (active.launch, ready, active.revealed.clone(), active.hdr.clone())
+            (
+                active.launch,
+                ready,
+                active.revealed.clone(),
+                active.hdr.clone(),
+                active.host_notices.clone(),
+            )
         };
         if !self.launch_current(launch.seq) || ui.screen() != Screen::Launching {
             self.end_stream(Some(generation), None, false);
@@ -969,10 +979,22 @@ impl Controller {
                 ui.set_screen(Screen::Stream);
                 revealed.store(true, Ordering::Relaxed);
                 platform::set_gamepads_streaming(true);
-                if launch.hdr_fallback {
-                    self.toast(super::launch::HDR_FALLBACK_NOTICE);
-                } else if let Some(notice) = hdr.lock().unwrap_or_else(|p| p.into_inner()).notice() {
-                    self.toast(notice);
+                let stream_notice = if launch.hdr_fallback {
+                    Some(super::launch::HDR_FALLBACK_NOTICE)
+                } else {
+                    hdr.lock().unwrap_or_else(|p| p.into_inner()).notice()
+                };
+                // The host's notices (why HDR is 8-bit, for one) first, then the
+                // stream's own, in one toast that stays a little longer.
+                let mut lines = host_notices;
+                lines.extend(stream_notice.map(str::to_string));
+                if !lines.is_empty() {
+                    let shown_for = if lines.len() > 1 {
+                        Duration::from_secs(7)
+                    } else {
+                        Duration::from_secs(4)
+                    };
+                    self.toast_for(lines.join("\n"), shown_for);
                 }
             }
             LaunchStatus::TimedOut => {
