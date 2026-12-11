@@ -105,6 +105,15 @@ impl NoteQueue {
         self.showing = self.waiting.pop_front().map(|n| (n, now));
         Some((finished, self.showing.as_ref().map(|(n, _)| n.clone())))
     }
+
+    /// Drops the banners of streams other than `live` (the running stream, if
+    /// any). Returns the id of such a banner still showing, for the caller to
+    /// end now, so toasts after a stream don't wait behind a hidden banner.
+    pub(super) fn drop_banners(&mut self, live: Option<u64>) -> Option<u64> {
+        let stale = |n: &Note| matches!(n.kind, Kind::Banner { generation } if Some(generation) != live);
+        self.waiting.retain(|n| !stale(n));
+        self.showing.as_ref().filter(|(n, _)| stale(n)).map(|(n, _)| n.id)
+    }
 }
 
 impl Controller {
@@ -119,6 +128,15 @@ impl Controller {
                 self.ui_after(after, move |_| c.note_done(id));
             }
             Push::Wait => {}
+        }
+    }
+
+    /// Clears what a stream left in the queue once it has ended.
+    pub(super) fn drop_ended_stream_notes(self: &Shared) {
+        let live = self.live_stream_generation();
+        let showing = self.notes().drop_banners(live);
+        if let Some(id) = showing {
+            self.note_done(id);
         }
     }
 
@@ -263,5 +281,30 @@ mod tests {
             Push::Wait
         );
         assert!(q.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_banner_does_not_hold_back_toasts_after_its_stream() {
+        let t = Instant::now();
+        let mut q = NoteQueue::default();
+        let banner = shown(q.push_at(
+            Kind::Banner { generation: 1 },
+            "banner".into(),
+            Duration::from_secs(8),
+            true,
+            t,
+        ));
+        assert_eq!(
+            q.push_at(Kind::Banner { generation: 1 }, "later".into(), S, true, t),
+            Push::Wait
+        );
+        assert_eq!(q.push_at(Kind::Toast, "closed".into(), S, false, t), Push::Wait);
+        // While the stream runs, its banner stays.
+        assert_eq!(q.drop_banners(Some(1)), None);
+        // Once it ended, the showing banner ends now and the waiting one goes.
+        assert_eq!(q.drop_banners(None), Some(banner.id));
+        let (finished, next) = q.done_at(banner.id, t).expect("banner was showing");
+        assert_eq!(finished.id, banner.id);
+        assert_eq!(next.map(|n| n.text), Some("closed".to_string()));
     }
 }

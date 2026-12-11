@@ -659,6 +659,11 @@ impl Controller {
             .is_some_and(|a| a.generation == generation)
     }
 
+    /// The generation of the running stream, if one runs.
+    pub(super) fn live_stream_generation(&self) -> Option<u64> {
+        self.active_stream().as_ref().map(|a| a.generation)
+    }
+
     /// The host of the running stream.
     pub(super) fn stream_host(&self) -> Option<String> {
         self.active_stream().as_ref().map(|a| a.host_id.clone())
@@ -1213,6 +1218,7 @@ impl Controller {
                 ui.set_pointer_capture(false);
                 ui.set_stream_mouse_capture(false);
             });
+            c.drop_ended_stream_notes();
             if let Some(reason) = reason {
                 c.toast(reason);
             }
