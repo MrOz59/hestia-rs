@@ -151,6 +151,9 @@ pub struct SessionPrepareResponse {
     pub session_id: String,
     pub virtual_display: PreparedDisplay,
     pub warnings: Vec<String>,
+    /// Short notices for the user, such as an HDR stream that will be 8-bit
+    /// and why. Older hosts send none.
+    pub notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -230,6 +233,16 @@ pub(crate) struct ErrorBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepare_response_notices_are_optional() {
+        let old: SessionPrepareResponse =
+            serde_json::from_str(r#"{"ok": true, "session_id": "hestia-x", "warnings": ["w"]}"#).unwrap();
+        assert!(old.notices.is_empty());
+        let new: SessionPrepareResponse =
+            serde_json::from_str(r#"{"ok": true, "notices": ["HDR is 8-bit for now"]}"#).unwrap();
+        assert_eq!(new.notices, vec!["HDR is 8-bit for now".to_string()]);
+    }
 
     #[test]
     fn capabilities_parse_and_tolerate_unknown_fields() {

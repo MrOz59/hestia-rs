@@ -1018,6 +1018,13 @@ impl Controller {
                                 "Hermes declined to prepare this session ({why}); streaming in standard mode"
                             ));
                         }
+                        if let Some(p) = &session.prepared {
+                            let notices: Vec<&str> =
+                                p.notices.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
+                            if !notices.is_empty() {
+                                c.toast(notices.join("\n"));
+                            }
+                        }
                         c.ui(|ui| ui.set_session_lines(lines(&["Connecting to the stream…"])));
                         match c.start_stream(id.clone(), &session, host, decoder, session_report.clone(), launch) {
                             Ok(()) => {
