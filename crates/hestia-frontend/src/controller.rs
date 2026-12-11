@@ -1137,7 +1137,14 @@ impl Controller {
         let c = self.clone();
         spawn("hestia-quit", move || {
             let Some(core) = c.core() else { return };
-            match core.quit(&id) {
+            let started = std::time::Instant::now();
+            let result = core.quit(&id);
+            info!(
+                "quit on the host answered after {:?}: {:?}",
+                started.elapsed(),
+                result.as_ref().err()
+            );
+            match result {
                 Ok(()) => c.toast("App closed"),
                 Err(e) => c.toast(format!("Could not quit: {e}")),
             }

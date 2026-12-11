@@ -120,7 +120,12 @@ impl Controller {
     /// Queues a message; it shows once the one before it is gone. `keep`
     /// gives it all of `shown_for` even when another message waits.
     pub(super) fn note(self: &Shared, kind: Kind, text: String, shown_for: Duration, keep: bool) {
-        let push = self.notes().push(kind, text, shown_for, keep);
+        let push = self.notes().push(kind.clone(), text.clone(), shown_for, keep);
+        match &push {
+            Push::Show(_) => {}
+            Push::CutShort { id, after } => log::info!("message {id} gives way in {after:?} to {kind:?} {text:?}"),
+            Push::Wait => log::info!("message waits or is already there: {kind:?} {text:?}"),
+        }
         match push {
             Push::Show(note) => self.show_note(note),
             Push::CutShort { id, after } => {
@@ -136,6 +141,7 @@ impl Controller {
         let live = self.live_stream_generation();
         let showing = self.notes().drop_banners(live);
         if let Some(id) = showing {
+            log::info!("message {id} was the ended stream's banner");
             self.note_done(id);
         }
     }
@@ -147,6 +153,13 @@ impl Controller {
         {
             return self.note_done(note.id);
         }
+        log::info!(
+            "message {} shown for {:?}: {:?} {:?}",
+            note.id,
+            note.shown_for,
+            note.kind,
+            note.text
+        );
         let text = note.text.clone();
         match note.kind {
             Kind::Toast => self.ui(move |ui| ui.set_toast(text)),
@@ -161,6 +174,7 @@ impl Controller {
         let Some((finished, next)) = self.notes().done(id) else {
             return;
         };
+        log::info!("message {id} ended; next: {:?}", next.as_ref().map(|n| n.id));
         match finished.kind {
             Kind::Toast => self.ui(|ui| ui.set_toast(String::new())),
             Kind::Banner { .. } => self.ui(|ui| ui.set_stream_banner(String::new())),
